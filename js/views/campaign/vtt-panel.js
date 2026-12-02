@@ -947,11 +947,29 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   // ---------------- Sidebar content ----------------
   let sheetUnsub = null;
   let sheetCharId = null;
+  // The DM's map list. Switching maps only moves the highlight, so the list (and the
+  // sidebar) stay where they were scrolled; a rebuild (maps added or renamed) keeps the
+  // scroll position and the filter text.
+  let mapList = null; // { list, filter }
+  function markCurrentMap() {
+    if (!mapList?.list.isConnected) return false;
+    mapList.list.querySelectorAll("button[data-map]").forEach(b => b.classList.toggle("primary", b.dataset.map === currentMap?.id));
+    return true;
+  }
+  // Scroll only the list itself (scrollIntoView would also scroll the sidebar and the page)
+  function revealCurrentMap() {
+    const list = mapList?.list, btn = list?.querySelector("button.primary");
+    if (!btn) return;
+    const top = btn.offsetTop - list.offsetTop, bottom = top + btn.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }
   function buildSidebar() {
     // The player's docked sheet stays mounted (it live-updates itself); only
     // remount when the character itself changes.
     if (!isDm && myCharacter && sheetCharId === myCharacter.id && sidebar.childElementCount) return;
     sheetUnsub?.(); sheetUnsub = null; sheetCharId = null;
+    const prev = mapList?.list.isConnected ? { scroll: mapList.list.scrollTop, q: mapList.filter?.value || "", page: sidebar.scrollTop } : null;
     sidebar.innerHTML = "";
     if (isDm) {
       sidebar.appendChild(h("h3", {}, `Maps (${allMaps.length})`));
@@ -959,20 +977,23 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       const drawMaps = (q = "") => {
         list.innerHTML = "";
         allMaps.filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase())).forEach(m => {
-          const btn = h("button", { class: `btn sm block ${currentMap?.id === m.id ? "primary" : ""}` }, escapeHtml(m.name));
+          const btn = h("button", { class: `btn sm block ${currentMap?.id === m.id ? "primary" : ""}`, "data-map": m.id }, escapeHtml(m.name));
           btn.addEventListener("click", () => loadMap(m.id));
           list.appendChild(btn);
         });
       };
+      let filter = null;
       if (allMaps.length > 8) {
-        const filter = h("input", { type: "search", placeholder: "Find a map\u2026", "aria-label": "Find a map", class: "vtt-map-filter" });
+        filter = h("input", { type: "search", placeholder: "Find a map\u2026", "aria-label": "Find a map", class: "vtt-map-filter" });
+        filter.value = prev?.q || "";
         filter.addEventListener("input", () => drawMaps(filter.value));
         sidebar.appendChild(filter);
       }
-      drawMaps();
+      drawMaps(filter?.value || "");
       sidebar.appendChild(list);
-      // keep the current map in view
-      requestAnimationFrame(() => list.querySelector(".btn.primary")?.scrollIntoView({ block: "nearest" }));
+      mapList = { list, filter };
+      if (prev) { list.scrollTop = prev.scroll; sidebar.scrollTop = prev.page; }
+      else requestAnimationFrame(revealCurrentMap); // first time: show the current map
       sidebar.appendChild(h("div", { class: "vtt-help" }, `
         <h4>Quick help</h4>
         <p><b>Click</b> a creature: HP, conditions, defenses, rolls, loot.</p>
@@ -1062,7 +1083,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       migrateLegacyShapes(mapId);
     });
     buildToolbar();
-    buildSidebar();
+    if (!(isDm && markCurrentMap())) buildSidebar();
   }
 
   // ---------------- Boot ----------------

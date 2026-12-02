@@ -10,4 +10,5 @@ scripts/rules-build/*_out.json
 scripts/rules-build/spell_blocks.json
 scripts/rules-build/class_options.json
 scripts/rules-build/items_hits.json
+scripts/rules-build/items_hits_layout.json
 scripts/rules-build/names_check.txt

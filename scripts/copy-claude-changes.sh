@@ -86,6 +86,7 @@ FILES=(
   "scripts/rules-build/monster_tokens.py"
   "scripts/rules-build/items_names.py"
   "scripts/rules-build/items_raw.py"
+  "scripts/rules-build/layout_cols.py"
   "scripts/rules-build/subclass_spells.py"
 )
 
