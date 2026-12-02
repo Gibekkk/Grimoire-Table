@@ -71,6 +71,12 @@ service cloud.firestore {
           allow create, update, delete: if isMember(campaignId) || isDm(campaignId);
         }
 
+        // Map stages: the DM's other pictures of this map. DM only, so players can't
+        // peek at what's coming; the picture they see is copied onto the map doc.
+        match /stages/{stageId} {
+          allow read, write: if isDm(campaignId);
+        }
+
         match /roomInventory/{itemId} {
           allow read, write: if isMember(campaignId);
         }

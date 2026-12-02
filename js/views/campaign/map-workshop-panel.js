@@ -80,7 +80,7 @@ function renderMapsTab(container, campaignId) {
     mapsList.forEach(map => {
       const row = h("div", { class: "inventory-item" });
       const squares = map.gridPx ? `${+((map.widthPx || 0) / map.gridPx).toFixed(1)} \u00d7 ${+((map.heightPx || 0) / map.gridPx).toFixed(1)} squares` : "";
-      row.innerHTML = `<div class="row1"><div class="map-row"><div class="map-row-thumb">${map.backgroundBase64 ? `<img src="${escapeHtml(map.backgroundBase64)}" alt="">` : ""}</div><div><div class="item-name">${escapeHtml(map.name)}</div><div class="item-meta">Grid: ${map.gridPx}px = 5ft \u2022 ${squares}</div></div></div></div>`;
+      row.innerHTML = `<div class="row1"><div class="map-row"><div class="map-row-thumb">${map.backgroundBase64 ? `<img src="${escapeHtml(map.backgroundBase64)}" alt="">` : ""}</div><div><div class="item-name">${escapeHtml(map.name)}</div><div class="item-meta">Grid: ${map.gridPx}px = 5ft \u2022 ${squares}${map.stageCount > 1 ? ` \u2022 ${map.stageCount} stages` : ""}</div></div></div></div>`;
       const actions = h("div", { class: "row-actions" });
       const editBtn = h("button", { class: "btn sm" }, "Edit");
       editBtn.addEventListener("click", () => { closeEditor?.(); closeEditor = openMapEditorDialog(campaignId, map); });

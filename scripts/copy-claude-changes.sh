@@ -56,6 +56,7 @@ FILES=(
   "js/vtt/creatures.js"
   "js/vtt/creature-panel.js"
   "js/vtt/map-editor.js"
+  "js/vtt/map-stages.js"
   "scripts/import-rules-data.js"
   "scripts/copy-claude-changes.sh"
   "scripts/rules-build/build.sh"

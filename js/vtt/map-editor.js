@@ -8,8 +8,8 @@
 // with, so the map grows with its squares and tokens keep their squares.
 import { db } from "../db.js";
 import { h, toast, escapeHtml } from "../util.js";
-import { compressImageToBase64, IMAGE_PRESETS } from "../image-utils.js";
 import { VttCanvas, loadImageCached } from "./vtt-canvas.js";
+import { preparePicture, renderStagesSection } from "./map-stages.js";
 import { confirmDialog } from "../dialogs.js";
 
 export const GRID_MIN = 20, GRID_MAX = 300;
@@ -124,14 +124,6 @@ export function createMapLayoutSession({ campaignId, map, tokens, shapes, onChan
   };
 }
 
-// Compressed picture plus its real size (the compressor reports 0 when it hits its last resort)
-async function preparePicture(file) {
-  const result = await compressImageToBase64(file, IMAGE_PRESETS.mapBackground);
-  if (result.width && result.height) return result;
-  const img = await loadImageCached(result.dataUrl);
-  return { ...result, width: img?.naturalWidth || 1200, height: img?.naturalHeight || 800 };
-}
-
 // The form itself. `session` holds grid and size; name and picture save directly.
 export function renderMapForm(host, { campaignId, map, session, onDone }) {
   let picture = map.backgroundBase64 || null;
@@ -172,10 +164,17 @@ export function renderMapForm(host, { campaignId, map, session, onDone }) {
   picRow.appendChild(thumb); picRow.appendChild(picBtns);
   host.appendChild(picRow);
 
+  const staged = h("span", { class: "meta map-form-staged" });
+  picBtns.appendChild(staged);
   function drawPicture() {
     thumb.innerHTML = picture ? `<img src="${escapeHtml(picture)}" alt="">` : `<span class="meta">None</span>`;
+    // With stages, pictures are managed per stage below (and never change the map's size)
+    const hasStages = (map.stageCount || 0) > 0;
     replace.textContent = picture ? "Replace…" : "Add picture…";
-    remove.style.display = picture ? "" : "none";
+    replace.style.display = hasStages ? "none" : "";
+    remove.style.display = picture && !hasStages ? "" : "none";
+    const cur = stagesUi?.stages.find(st => st.id === map.activeStageId);
+    staged.textContent = hasStages ? (cur ? `Showing stage: ${cur.name}` : "Change it with the stages below") : "";
   }
   async function setPicture(patch) {
     await db.maps.update(campaignId, map.id, patch);
@@ -214,6 +213,23 @@ export function renderMapForm(host, { campaignId, map, session, onDone }) {
     setPicture({ backgroundBase64: null }).catch(err => { console.error(err); toast("Couldn't remove the picture", "error"); });
     drawPicture(); drawLayout();
   });
+
+  // Stages: other pictures of this map, swapped without touching tokens or layout
+  host.appendChild(h("label", {}, "Stages"));
+  const stagesHost = h("div", {});
+  host.appendChild(stagesHost);
+  let stagesUi = null;
+  stagesUi = renderStagesSection(stagesHost, { campaignId, getMap: () => map });
+  // Follow stage switches and stage edits made here or elsewhere (picture fields only:
+  // the session owns grid and size, the name field owns the name)
+  const unsubMap = db.maps.subscribe(campaignId, map.id, (m) => {
+    if (!m) return;
+    map = { ...map, backgroundBase64: m.backgroundBase64 || null, activeStageId: m.activeStageId || null, stageCount: m.stageCount || 0 };
+    picture = map.backgroundBase64;
+    drawPicture();
+    stagesUi.refresh();
+  });
+  const unsubStageNames = db.mapStages.subscribe(campaignId, map.id, () => setTimeout(drawPicture, 0));
 
   // Grid
   host.appendChild(h("label", {}, "Grid size (pixels per 5 ft square)"));
@@ -306,7 +322,7 @@ export function renderMapForm(host, { campaignId, map, session, onDone }) {
   lock.addEventListener("change", () => { lock.dataset.touched = "1"; });
   drawPicture();
   drawLayout();
-  return { saveName };
+  return { saveName, dispose: () => { unsubMap(); unsubStageNames(); stagesUi.dispose(); } };
 }
 
 // The Map Workshop's dialog: the form beside a live preview of the map and its tokens.
@@ -355,6 +371,7 @@ export function openMapEditorDialog(campaignId, map) {
     if (closed) return;
     closed = true;
     form.saveName();
+    form.dispose();
     session.flush();
     unsubs.forEach(u => u());
     canvas.dispose();

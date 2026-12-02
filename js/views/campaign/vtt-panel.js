@@ -10,6 +10,7 @@ import { createCreatureTools } from "../../vtt/creature-panel.js";
 import { revealed, SIZES, CONDITION_ABBR, SPEED_ZERO, isImmobile, effectDef, hasEffect, monsterTokenStats } from "../../vtt/creatures.js";
 import { nextTurnPatch, mountCombatPanel } from "./combat-panel.js";
 import { createMapLayoutSession, renderMapForm } from "../../vtt/map-editor.js";
+import { showStage } from "../../vtt/map-stages.js";
 import { openDialog, confirmDialog, chooseDialog } from "../../dialogs.js";
 
 // Decoded map backgrounds and token images live in vtt-canvas.js's shared
@@ -276,6 +277,23 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   const mapEditBtn = toolButton({ icon: "\u270E", label: "Edit Map", title: "Name, picture, size and a live grid for this map" }, () => toggleMapEditor());
   const fsBtn = toolButton({ icon: "⛶", label: "Full", title: "Fullscreen (F) — Esc to leave" }, () => toggleVttFullscreen());
 
+  // Map stages (DM): swap this map's picture for another version of it; tokens, fog,
+  // grid and size stay. Stages are added in Edit Map.
+  let mapStages = [], unsubStages = null;
+  const stageSel = h("select", { class: "vtt-map-select vtt-stage-select", title: "Stage: change the picture everyone sees (tokens and fog stay). Add stages in Edit Map.", style: "display:none;" });
+  stageSel.addEventListener("change", () => {
+    const st = mapStages.find(x => x.id === stageSel.value);
+    if (!st || !currentMap) return;
+    showStage(campaignId, currentMap.id, st).then(() => toast(`Showing "${st.name}"`)).catch(err => { console.error(err); toast("Couldn't switch stage", "error"); });
+  });
+  function renderStageSel() {
+    stageSel.style.display = isDm && mapStages.length > 1 ? "" : "none";
+    stageSel.innerHTML = "";
+    const active = currentMap?.activeStageId;
+    if (!mapStages.some(st => st.id === active)) stageSel.appendChild(h("option", { value: "", selected: "selected", disabled: "disabled" }, "Stage…"));
+    mapStages.forEach((st, i) => stageSel.appendChild(h("option", { value: st.id, selected: st.id === active ? "selected" : null }, `\u25D1 ${i + 1}. ${escapeHtml(st.name || "Stage")}`)));
+  }
+
   // Whose turn it is, with End Turn, so combat can be run from the map (and in fullscreen)
   const turnBar = h("div", { class: "vtt-turn-bar", style: "display:none;" });
   function renderTurnBar() {
@@ -372,6 +390,8 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       allMaps.forEach(m => mapSel.appendChild(h("option", { value: m.id, selected: currentMap?.id === m.id ? "selected" : null }, m.name)));
       mapSel.addEventListener("change", () => loadMap(mapSel.value));
       toolbar.appendChild(mapSel);
+      toolbar.appendChild(stageSel);
+      renderStageSel();
     }
     toolbar.appendChild(turnBar);
     renderTurnBar();
@@ -744,6 +764,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     if (!mapEdit) return;
     const { session, panel, form } = mapEdit;
     form.saveName();
+    form.dispose?.();
     session.flush();
     panel.remove();
     mapEdit = null;
@@ -991,6 +1012,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       canvas.setMapSize(map.widthPx, map.heightPx);
       canvas.setGridPx(map.gridPx);
     }
+    renderStageSel();
     const bg = map.backgroundBase64 || null;
     if (bg === shownBg) return;
     shownBg = bg;
@@ -1006,7 +1028,8 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     if (!mapId) return;
     if (mapId === loadedMapId && currentMap) return; // already showing it
     closeMapEditor();
-    unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.();
+    unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.();
+    mapStages = []; unsubStages = null;
     const map = allMaps.find(m => m.id === mapId) || (currentMap?.id === mapId ? currentMap : null);
     loadedMapId = mapId;
     closePopup();
@@ -1025,6 +1048,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     });
     canvas.clearDim();
     unsubDim = db.dimMask.subscribe(campaignId, mapId, (doc) => canvas.setDimMask(doc?.dataUrl || null));
+    if (isDm) unsubStages = db.mapStages.subscribe(campaignId, mapId, (list) => { mapStages = list; renderStageSel(); });
     tokensLoaded = false;
     unsubTokens = db.tokens.subscribe(campaignId, mapId, (t) => { tokens = t; tokensLoaded = true; refreshTokens(); });
     unsubShapes = db.shapes.subscribe(campaignId, mapId, (list) => { docShapes = list; refreshShapes(); });
@@ -1086,7 +1110,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     closeCombatDrawer();
     unsubCampaign();
     unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync();
-    unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); sheetUnsub?.();
+    unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.(); sheetUnsub?.();
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("fullscreenchange", onFullscreenChange);
     document.body.classList.remove("vtt-fullscreen-open");

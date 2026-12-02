@@ -136,7 +136,7 @@ const localDb = {
       Object.keys(tokens).forEach(key => { if (key.startsWith(`${campaignId}:`)) { delete tokens[key]; tokensChanged = true; } });
       if (tokensChanged) writeTable("tokens", tokens);
 
-      ["fogMasks", "dimMasks"].forEach(name => {
+      ["fogMasks", "dimMasks", "mapStages"].forEach(name => {
         const masks = readTable(name);
         let masksChanged = false;
         Object.keys(masks).forEach(key => { if (key.startsWith(`${campaignId}:`)) { delete masks[key]; masksChanged = true; } });
@@ -344,6 +344,8 @@ const localDb = {
       if (masks[`${campaignId}:${mapId}`]) { delete masks[`${campaignId}:${mapId}`]; writeTable("fogMasks", masks); }
       const dims = readTable("dimMasks");
       if (dims[`${campaignId}:${mapId}`]) { delete dims[`${campaignId}:${mapId}`]; writeTable("dimMasks", dims); }
+      const stages = readTable("mapStages");
+      if (stages[`${campaignId}:${mapId}`]) { delete stages[`${campaignId}:${mapId}`]; writeTable("mapStages", stages); }
     },
     // Grid or size change plus the tokens and shapes that move with it
     async updateLayout(campaignId, mapId, { patch, tokens: tokenMoves = [], shapes: shapeMoves = [] }) {
@@ -449,6 +451,37 @@ const localDb = {
     subscribe(campaignId, mapId, cb) {
       const key = `${campaignId}:${mapId}`;
       return subscribeTable("dimMasks", () => cb(readTable("dimMasks")[key] || null));
+    }
+  },
+
+  // Map stages: other pictures of the same map (the DM swaps between them). Only the DM
+  // reads these; the picture players see is the one copied onto the map doc.
+  mapStages: {
+    async add(campaignId, mapId, data) {
+      const all = readTable("mapStages");
+      const key = `${campaignId}:${mapId}`;
+      const id = uid("stage");
+      all[key] = { ...(all[key] || {}), [id]: { id, createdAt: Date.now(), ...data } };
+      writeTable("mapStages", all);
+      return id;
+    },
+    async update(campaignId, mapId, stageId, patch) {
+      const all = readTable("mapStages");
+      const st = all[`${campaignId}:${mapId}`]?.[stageId];
+      if (!st) return;
+      Object.assign(st, patch);
+      writeTable("mapStages", all);
+    },
+    async remove(campaignId, mapId, stageId) {
+      const all = readTable("mapStages");
+      const key = `${campaignId}:${mapId}`;
+      if (!all[key]?.[stageId]) return;
+      delete all[key][stageId];
+      writeTable("mapStages", all);
+    },
+    subscribe(campaignId, mapId, cb) {
+      const key = `${campaignId}:${mapId}`;
+      return subscribeTable("mapStages", () => cb(Object.values(readTable("mapStages")[key] || {}).sort((a, b) => (a.order ?? 0) - (b.order ?? 0))));
     }
   },
 
@@ -725,6 +758,7 @@ const firestoreDb = {
       for (const mapDoc of mapsSnap.docs) {
         await deleteAllDocs("campaigns", campaignId, "maps", mapDoc.id, "tokens");
         await deleteAllDocs("campaigns", campaignId, "maps", mapDoc.id, "fogs");
+        await deleteAllDocs("campaigns", campaignId, "maps", mapDoc.id, "stages").catch(() => {});
         await fx.deleteDoc(mapDoc.ref);
       }
       await deleteAllDocs("campaigns", campaignId, "log");
@@ -950,6 +984,8 @@ const firestoreDb = {
       await Promise.all(tokSnap.docs.map(d => fx.deleteDoc(d.ref)));
       await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "maps", mapId, "fogs", "mask")).catch(() => {});
       await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "maps", mapId, "fogs", "dim")).catch(() => {});
+      const stageSnap = await fx.getDocs(fx.collection(db, "campaigns", campaignId, "maps", mapId, "stages")).catch(() => null);
+      if (stageSnap) await Promise.all(stageSnap.docs.map(d => fx.deleteDoc(d.ref)));
       const shapeSnap = await fx.getDocs(fx.collection(db, "campaigns", campaignId, "maps", mapId, "aoeShapes")).catch(() => null);
       if (shapeSnap) await Promise.all(shapeSnap.docs.map(d => fx.deleteDoc(d.ref)));
       await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "maps", mapId));
@@ -1042,6 +1078,32 @@ const firestoreDb = {
       let unsub = () => {};
       initFirebase().then(({ db, fx }) => {
         unsub = fx.onSnapshot(fx.doc(db, "campaigns", campaignId, "maps", mapId, "fogs", "dim"), (snap) => cb(snap.exists() ? snap.data() : null), listenFailed(`campaigns/${campaignId}/maps/${mapId}/fogs/dim`));
+      });
+      return () => unsub();
+    }
+  },
+
+  // maps/{mapId}/stages/{stageId}: DM-only (see firestore.rules)
+  mapStages: {
+    async add(campaignId, mapId, data) {
+      const { db, fx } = await initFirebase();
+      const ref = fx.doc(fx.collection(db, "campaigns", campaignId, "maps", mapId, "stages"));
+      await fx.setDoc(ref, { ...data, createdAt: fx.serverTimestamp() });
+      return ref.id;
+    },
+    async update(campaignId, mapId, stageId, patch) {
+      const { db, fx } = await initFirebase();
+      await fx.updateDoc(fx.doc(db, "campaigns", campaignId, "maps", mapId, "stages", stageId), patch);
+    },
+    async remove(campaignId, mapId, stageId) {
+      const { db, fx } = await initFirebase();
+      await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "maps", mapId, "stages", stageId));
+    },
+    subscribe(campaignId, mapId, cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        const q = fx.query(fx.collection(db, "campaigns", campaignId, "maps", mapId, "stages"), fx.orderBy("order", "asc"));
+        unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/maps/${mapId}/stages`, () => cb([])));
       });
       return () => unsub();
     }
