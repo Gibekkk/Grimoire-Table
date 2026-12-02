@@ -102,7 +102,11 @@ service cloud.firestore {
       allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
       allow update: if signedIn() && (
         resource.data.ownerUid == request.auth.uid ||
-        (resource.data.campaignId != null && isDm(resource.data.campaignId))
+        (resource.data.campaignId != null && isDm(resource.data.campaignId)) ||
+        // A player the DM shared this character with plays it, but can't change whose it
+        // is, which campaign it's in, or who else it's shared with
+        (request.auth.uid in resource.data.get('sharedWith', []) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['ownerUid', 'ownerName', 'campaignId', 'sharedWith', 'isNpc']))
       );
       allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
 
@@ -115,7 +119,8 @@ service cloud.firestore {
         );
         allow write: if signedIn() && characterExists() && (
           character().ownerUid == request.auth.uid ||
-          (character().campaignId != null && isDm(character().campaignId))
+          (character().campaignId != null && isDm(character().campaignId)) ||
+          request.auth.uid in character().get('sharedWith', [])
         );
       }
     }

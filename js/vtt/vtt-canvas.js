@@ -805,8 +805,9 @@ export class VttCanvas {
       this._markDirty();
     }
     // The token under the pointer shows its full name
+    // (only over this canvas: map windows mean several canvases share the page's pointer)
     if (!this.drag && this.tool === "select") {
-      const id = this._tokenAt(world.x, world.y)?.id || null;
+      const id = e.target === this.canvas ? this._tokenAt(world.x, world.y)?.id || null : null;
       if (id !== this._hoverTokenId) { this._hoverTokenId = id; this._markDirty(); }
     }
     if (!this.drag) return;

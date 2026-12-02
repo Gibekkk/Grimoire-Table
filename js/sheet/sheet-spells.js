@@ -4,7 +4,7 @@ import {
   getClassEntries, spellSlotTable, spellSaveDc, spellAttackBonus, formatModifier, totalLevel,
   entrySpellcasting, spellLimits, maxSpellLevelFor, ABILITY_NAMES, subclassSlug
 } from "../rules-engine.js";
-import { parseNotation } from "../dice/roll-logic.js";
+import { parseNotation, spellExtraDamage } from "../dice/roll-logic.js";
 
 function textHtml(text) {
   return escapeHtml(text || "").split("\n").map(p => p.replace(/^([A-Z][A-Za-z' ,\-()/]{1,48}\.)(\s)/, "<strong>$1</strong>$2")).map(p => `<p>${p}</p>`).join("");
@@ -125,7 +125,13 @@ export function renderSpellsTab(ctx) {
     startConcentration(spell);
     if (spell.attackRoll) onRoll({ kind: "attack", sides: 20, count: 1, modifier: spellAttackBonus(character, ability), label: `${spell.name} — Spell Attack`, mode: currentAdvMode() });
     const dmg = scaledDamage(spell, slotLevel, charLevel);
-    if (dmg) onRoll({ sides: dmg.sides, count: dmg.count, modifier: dmg.modifier, mode: "normal", label: `${spell.name} — ${spell.damageType || ""} damage${spell.save ? ` (DC ${spellSaveDc(character, ability)} ${spell.save.toUpperCase()} save)` : ""}` });
+    if (dmg) {
+      // A spell that deals two types at once (Ice Storm, Flame Strike...) rolls them together
+      const extra = spellExtraDamage(spell);
+      const parts = extra.length ? [{ count: dmg.count, sides: dmg.sides, modifier: dmg.modifier, type: spell.damageType || "" }, ...extra] : null;
+      const types = parts ? parts.map(p => p.type).join(" + ") : spell.damageType || "";
+      onRoll({ sides: dmg.sides, count: dmg.count, modifier: parts ? 0 : dmg.modifier, parts, mode: "normal", label: `${spell.name} — ${types} damage${spell.save ? ` (DC ${spellSaveDc(character, ability)} ${spell.save.toUpperCase()} save)` : ""}` });
+    }
     if (spell.healDice) {
       const heal = parseNotation(spell.healDice);
       if (heal) {

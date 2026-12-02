@@ -834,6 +834,7 @@ details.upcoming > summary { cursor: pointer; font-family: var(--font-display); 
 .map-stage-btns .icon-btn:disabled { opacity: 0.35; }
 .map-stages .hint { margin: 6px 0 0; font-size: 0.74rem; }
 .vtt-stage-select { max-width: 170px; }
+.vtt-sheet-pick { width: 100%; margin: 0 0 8px; }
 .modal-box.map-editor-dialog { max-width: min(1100px, 96vw); width: 100%; height: min(680px, 90vh); padding: 14px; display: grid; grid-template-columns: 300px 1fr; gap: 14px; }
 .map-editor-dialog > div:first-child { overflow-y: auto; min-height: 0; }
 .map-editor-preview { position: relative; min-height: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 8px; background: #0c0d14; }
@@ -925,3 +926,24 @@ details.upcoming > summary { cursor: pointer; font-family: var(--font-display); 
 .vtt-map-filter { margin: 0 0 8px; }
 .dialog-listbox { width: 100%; padding: 4px; }
 .dialog-listbox option { padding: 6px 8px; border-radius: 4px; }
+
+/* Map windows (DM): other maps floating over the main one */
+.vtt-map-row { display: flex; gap: 4px; align-items: stretch; flex-shrink: 0; }
+.vtt-map-row > .btn.block { flex: 1; min-width: 0; }
+.vtt-map-list .vtt-map-win { flex: 0 0 auto; padding: 0 8px; text-align: center; }
+.vtt-window {
+  position: absolute; z-index: 12; display: flex; flex-direction: column;
+  min-width: 260px; min-height: 36px; background: #0c0d14; border: 1px solid var(--border, #3a3b4a);
+  border-radius: 8px; box-shadow: var(--shadow); overflow: hidden; resize: both;
+}
+.vtt-window.focused { z-index: 13; border-color: var(--gold, #c9a54a); }
+.vtt-window.minimised { resize: none; height: auto !important; width: 260px !important; }
+.vtt-window.minimised .vtt-window-body { display: none; }
+.vtt-window-head {
+  display: flex; align-items: center; gap: 2px; padding: 3px 4px 3px 10px; cursor: move; user-select: none;
+  background: rgba(30,31,44,0.96); border-bottom: 1px solid var(--border, #3a3b4a); flex-shrink: 0; touch-action: none;
+}
+.vtt-window-title { flex: 1; min-width: 0; font-family: var(--font-display); font-size: 0.8rem; color: var(--gold-bright, #ffd876); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vtt-window-head .icon-btn { width: 26px; height: 24px; padding: 0; font-size: 0.85rem; line-height: 1; }
+.vtt-window-body { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+.vtt-window-body canvas { display: block; cursor: grab; }

@@ -111,7 +111,7 @@ export function createCreatureTools(ctx) {
   // player controlling an NPC moves it but can't edit it
   function canEdit(token) {
     if (ctx.isDm) return true;
-    if (token.kind === "pc") return ctx.charOf(token)?.ownerUid === ctx.user.uid;
+    if (token.kind === "pc") { const c = ctx.charOf(token); return c?.ownerUid === ctx.user.uid || (c?.sharedWith || []).includes(ctx.user.uid); }
     return token.kind === "monster" && controls(token);
   }
 
@@ -510,13 +510,15 @@ export function createCreatureTools(ctx) {
     return result;
   }
 
+  // Every damage type of an action in one roll ("Slashing plus Fire": one total, each part shown)
   function rollDamage(token, action, crit = false) {
-    attackDamageParts(action).forEach(p => {
+    const parts = attackDamageParts(action).map(p => {
       const m = p.formula.match(/^(\d*)d(\d+)([+-]\d+)?$/i);
-      if (!m) return;
-      const count = (parseInt(m[1], 10) || 1) * (crit ? 2 : 1);
-      logRoll(token, `${action.name} — ${p.type || ""} damage${crit ? " (crit)" : ""}`, { sides: parseInt(m[2], 10), count, modifier: parseInt(m[3] || "0", 10), mode: "normal" });
-    });
+      return m ? { count: (parseInt(m[1], 10) || 1) * (crit ? 2 : 1), sides: parseInt(m[2], 10), modifier: parseInt(m[3] || "0", 10), type: p.type || "" } : null;
+    }).filter(Boolean);
+    if (!parts.length) return;
+    const types = [...new Set(parts.map(p => p.type).filter(Boolean))].join(" + ");
+    logRoll(token, `${action.name} — ${types ? `${types} ` : ""}damage${crit ? " (crit)" : ""}`, { sides: parts[0].sides, count: parts[0].count, modifier: 0, parts, mode: "normal" });
   }
 
   // ---------------- Initiative ----------------
@@ -1206,10 +1208,12 @@ export function createCreatureTools(ctx) {
 
   function footer(token, st, { onSize, onToggleHidden, onRemove, onOpenSheet, onControl }) {
     const row = h("div", { class: "cp-footer" });
-    const who = (token.controllers || []).map(uid => ctx.memberName?.(uid) || "a player");
-    if (st && who.length) row.appendChild(h("div", { class: "cp-control-note" }, ctx.isDm ? `Controlled by ${escapeHtml(who.join(", "))}` : controls(token) ? "You control this creature" : `Controlled by ${escapeHtml(who.join(", "))}`));
-    if (st && ctx.isDm && onControl && token.kind !== "pc") {
-      const ctl = h("button", { class: "btn sm", title: "Let players move and run this creature (summons, companions)" }, "\u{1F91D} Control\u2026");
+    const ids = token.kind === "pc" ? (ctx.charOf(token)?.sharedWith || []) : (token.controllers || []);
+    const who = ids.map(uid => ctx.memberName?.(uid) || "a player");
+    const mine = ids.includes(ctx.user.uid);
+    if (st && who.length) row.appendChild(h("div", { class: "cp-control-note" }, !ctx.isDm && mine ? (token.kind === "pc" ? "Shared with you: you can play this character" : "You control this creature") : `${token.kind === "pc" ? "Also played by" : "Controlled by"} ${escapeHtml(who.join(", "))}`));
+    if (st && ctx.isDm && onControl) {
+      const ctl = h("button", { class: "btn sm", title: token.kind === "pc" ? "Let other players move and run this character (its owner always can)" : "Let players move and run this creature (summons, companions)" }, "\u{1F91D} Control\u2026");
       ctl.addEventListener("click", () => onControl(token));
       row.appendChild(ctl);
     }

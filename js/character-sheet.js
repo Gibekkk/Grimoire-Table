@@ -31,12 +31,14 @@ export async function mountCharacterSheet(container, characterId, opts = {}) {
   let activeTab = "core";
 
   const isOwner = character.ownerUid === opts.viewerUid;
+  // A player the DM handed this character to (see "Give control" in the VTT) plays it fully
+  const isShared = !!opts.viewerUid && (character.sharedWith || []).includes(opts.viewerUid);
   // DMs get full edit access to every character in their campaign (per the
   // table's house rules — roll for players, fix mistakes, adjust on the fly).
   // Deleting a character or leaving/joining a campaign stays owner-only (see
   // the sidebar's kebab menu) so a DM can't remove someone else's character.
-  const canEditCore = (isOwner || opts.isDm) && !opts.readOnly;
-  const canEditVitals = (isOwner || opts.isDm) && !opts.readOnly;
+  const canEditCore = (isOwner || isShared || opts.isDm) && !opts.readOnly;
+  const canEditVitals = (isOwner || isShared || opts.isDm) && !opts.readOnly;
   const canManageXp = (isOwner || opts.isDm) && !opts.readOnly;
 
 

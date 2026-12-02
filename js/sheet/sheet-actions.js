@@ -6,6 +6,7 @@ import {
   entrySpellcasting, spellAttackBonus, spellSaveDc
 } from "../rules-engine.js";
 import { scaledDamage } from "./sheet-spells.js";
+import { spellExtraDamage } from "../dice/roll-logic.js";
 
 // Basic actions everyone has (PHB 2024 "Actions" + Opportunity Attack / two-weapon).
 const BASIC_ACTIONS = [
@@ -97,7 +98,11 @@ export function renderActionsTab(ctx) {
         const hit = s.attackRoll ? formatModifier(spellAttackBonus(character, ability)) : s.save ? `DC ${spellSaveDc(character, ability)} ${s.save.toUpperCase()}` : "—";
         addRow(s.name, s.level === 0 ? "Cantrip" : `Level ${s.level} spell`, s.range, hit, dmg ? `${dmg.count}d${dmg.sides}${dmg.modifier ? "+" + dmg.modifier : ""} ${s.damageType || ""}` : "—", () => {
           if (s.attackRoll) ctx.onRoll({ kind: "attack", sides: 20, count: 1, modifier: spellAttackBonus(character, ability), label: `${s.name} — Spell Attack`, mode: ctx.currentAdvMode() });
-          if (dmg) ctx.onRoll({ sides: dmg.sides, count: dmg.count, modifier: dmg.modifier, mode: "normal", label: `${s.name} — ${s.damageType || ""} damage` });
+          if (dmg) {
+            const extra = spellExtraDamage(s);
+            const parts = extra.length ? [{ count: dmg.count, sides: dmg.sides, modifier: dmg.modifier, type: s.damageType || "" }, ...extra] : null;
+            ctx.onRoll({ sides: dmg.sides, count: dmg.count, modifier: parts ? 0 : dmg.modifier, parts, mode: "normal", label: `${s.name} — ${parts ? parts.map(p => p.type).join(" + ") : s.damageType || ""} damage` });
+          }
           if (s.concentration) ctx.setConcentration?.(s.name);
         });
       });

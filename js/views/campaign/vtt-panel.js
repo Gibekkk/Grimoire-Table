@@ -11,6 +11,7 @@ import { revealed, SIZES, CONDITION_ABBR, SPEED_ZERO, isImmobile, effectDef, has
 import { nextTurnPatch, mountCombatPanel } from "./combat-panel.js";
 import { createMapLayoutSession, renderMapForm } from "../../vtt/map-editor.js";
 import { showStage } from "../../vtt/map-stages.js";
+import { createMapWindows } from "../../vtt/map-windows.js";
 import { openDialog, confirmDialog, chooseDialog } from "../../dialogs.js";
 
 // Decoded map backgrounds and token images live in vtt-canvas.js's shared
@@ -86,6 +87,8 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   const memberName = (uid) => campaignDoc?.memberNames?.[uid] || null;
   // Creature tokens the DM shared with this player
   const controls = (t) => (t.controllers || []).includes(user.uid);
+  // A player character the DM shared with this player
+  const sharesPc = (t) => (charById.get(t.refId)?.sharedWith || []).includes(user.uid);
   let party = [], npcs = [];
 
   // Tokens saved before bundled art existed have no image: show the default for their monster
@@ -129,15 +132,48 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   });
   canvasHost.appendChild(popup);
 
+  // ---------------- Map windows (DM): other maps open beside the main one ----------------
+  const mapWindows = isDm ? createMapWindows({
+    host: canvasHost, campaignId, uid: user.uid,
+    mapName: (id) => allMaps.find(m => m.id === id)?.name || "Map",
+    mainMapId: () => loadedMapId,
+    decorate: (t, list) => decorate(t, list),
+    canMove: () => true,
+    onTokenMoved: (mapId, _canvas, t, x, y) => db.tokens.update(campaignId, mapId, t.id, t.z ? { x, y, z: t.z } : { x, y }),
+    onTokenMenu: (mapId, t, sx, sy) => showWindowTokenMenu(mapId, t, sx, sy),
+    onMakeMain: (mapId) => loadMap(mapId),
+    onTooMany: (n) => toast(`Up to ${n} map windows at once: close one first`, "error")
+  }) : null;
+  if (mapWindows) new ResizeObserver(() => mapWindows.fit()).observe(canvasHost);
+  let windowsRestored = false;
+
+  // A token in a map window: show/hide it, or bring it over to the main map
+  function showWindowTokenMenu(mapId, t, sx, sy) {
+    const items = [{ header: t.name || "Token" }];
+    items.push({ label: t.hidden ? "\u{1F441} Show to players" : "\u{1F576} Hide from players", action: () => db.tokens.update(campaignId, mapId, t.id, { hidden: !t.hidden }) });
+    if (currentMap && currentMap.id !== mapId) {
+      items.push({ label: `Move to ${currentMap.name || "the main map"}`, action: async () => {
+        const { id, createdAt, grappledBy, grappleOffset, grappleOffsets, ...rest } = t;
+        const vc = canvas.screenToWorld(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2); // the middle of the main view
+        const g = currentMap.gridPx || 70;
+        await db.tokens.add(campaignId, currentMap.id, { ...rest, x: Math.max(0, Math.floor(vc.x / g)), y: Math.max(0, Math.floor(vc.y / g)) });
+        await db.tokens.remove(campaignId, mapId, t.id);
+        toast(`${t.name || "Token"} moved to ${currentMap.name || "the main map"}`);
+      } });
+    }
+    items.push({ label: "Make this the main map", action: () => loadMap(mapId) });
+    showContextMenu(sx, sy, items);
+  }
+
   // ---------------- Token decoration (what the canvas draws on each creature) ----------------
-  function decorate(t) {
+  function decorate(t, list = tokens) {
     if (t.kind === "component") return t;
     const st = tools.stateOf(t);
     if (!st) return t;
     const conds = st.conditions.filter(c => CONDITION_ABBR[c]).map(c => ({ label: CONDITION_ABBR[c], color: CONDITION_COLORS[c] || "#9a3838" }));
     if (st.exhaustion) conds.push({ label: "Ex", color: "#8a6d1f" });
     st.effects.forEach(e => { const def = effectDef(e); if (def) conds.push({ label: def.abbr, color: EFFECT_COLORS[def.tone] }); });
-    const g = t.grappledBy ? tokens.find(o => o.id === t.grappledBy) : null;
+    const g = t.grappledBy ? list.find(o => o.id === t.grappledBy) : null;
     const follow = g && st.conditions.includes("Grappled") ? { id: g.id, ...tools.followOffset(t, g) } : null;
     const { w, h: tall } = tools.footprint(t);
     const cur = combat?.active ? combat.combatants?.[combat.currentTurnIndex] : null;
@@ -172,11 +208,12 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     }, 16);
   }
 
-  const unsubCombat = db.combat.subscribe(campaignId, (c) => { combat = c; refreshTokens(); });
+  const unsubCombat = db.combat.subscribe(campaignId, (c) => { combat = c; refreshTokens(); mapWindows?.refresh(); });
   function indexCharacters() {
     charById.clear();
     [...party, ...npcs].forEach(c => charById.set(c.id, c));
     refreshTokens();
+    mapWindows?.refresh();
   }
   const unsubNpcs = db.characters.subscribeCampaignNpcs(campaignId, (list) => { npcs = list; indexCharacters(); });
 
@@ -188,7 +225,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       const g = tokens.find(t => t.id === token._st.follow.id);
       return !!g && tools.canMoveHeld(g);
     }
-    if (!(isDm || (token.kind === "pc" && token.refId === myCharacter?.id) || controls(token))) return false;
+    if (!(isDm || (token.kind === "pc" && (token.refId === myCharacter?.id || sharesPc(token))) || controls(token))) return false;
     if (!isDm && st && (st.dead || isImmobile(st.conditions, st.effects))) return false;
     return true;
   }
@@ -617,18 +654,28 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
 
   // Hands creatures to players: they can then move them and, for monsters, run their HP,
   // conditions and rolls from the creature panel. Hidden ones stay hidden from everyone else.
+  // A player character can be handed to other players too (someone runs an absent friend's
+  // character): they get its token on every map and its whole sheet, recorded on the
+  // character as `sharedWith`. Its owner always keeps control.
   async function giveControl(list) {
     const camp = campaignDoc || await db.campaigns.get(campaignId);
-    const players = (camp?.memberUids || []).filter(uid => uid !== camp?.dmUid).map(uid => [uid, camp.memberNames?.[uid] || "Player"]);
-    const current = [...new Set(list.flatMap(t => t.controllers || []))];
+    const pcOwners = new Set(list.filter(t => t.kind === "pc").map(t => charById.get(t.refId)?.ownerUid).filter(Boolean));
+    const players = (camp?.memberUids || []).filter(uid => uid !== camp?.dmUid && !pcOwners.has(uid)).map(uid => [uid, camp.memberNames?.[uid] || "Player"]);
+    const ctlOf = (t) => t.kind === "pc" ? (charById.get(t.refId)?.sharedWith || []) : (t.controllers || []);
+    const current = [...new Set(list.flatMap(ctlOf))];
+    const pcs = list.filter(t => t.kind === "pc");
     const r = await openDialog({
       title: list.length === 1 ? `Who controls ${list[0].name}?` : `Who controls these ${list.length} creatures?`,
-      message: list.some(t => t.kind === "npc") ? "Players can move NPCs they control; their sheets stay yours." : "They can move it and run it from its panel: HP, conditions, effects and rolls.",
+      message: pcs.length
+        ? `${pcs.length === 1 ? "Besides its owner, they" : "Besides their owners, they"} can move ${pcs.length === 1 ? "this character" : "these characters"} on any map and use the whole character sheet: HP, conditions, rolls, spells and inventory.`
+        : list.some(t => t.kind === "npc") ? "Players can move NPCs they control; their sheets stay yours." : "They can move it and run it from its panel: HP, conditions, effects and rolls.",
       okLabel: "Save",
-      fields: [{ name: "uids", type: "checks", value: current, options: players, empty: "No players have joined this campaign yet." }]
+      fields: [{ name: "uids", type: "checks", value: current, options: players, empty: pcs.length ? "No other players have joined this campaign yet." : "No players have joined this campaign yet." }]
     });
     if (!r) return;
     await Promise.all(list.map(t => db.tokens.update(campaignId, currentMap.id, t.id, { controllers: r.uids })));
+    const charIds = [...new Set(pcs.map(t => t.refId))];
+    await Promise.all(charIds.map(id => db.characters.update(id, { sharedWith: r.uids })));
     const names = r.uids.map(uid => camp.memberNames?.[uid] || "a player");
     toast(names.length ? `${list.length === 1 ? list[0].name : `${list.length} creatures`}: controlled by ${names.join(", ")}` : "Back under your control only");
   }
@@ -705,7 +752,8 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       if (raw.kind !== "pc") items.push({ label: "Name & what players see…", action: () => tools.editIdentity(raw) });
       if (raw.kind !== "monster") items.push({ label: "Open Character Sheet", action: () => navigate(`/character/${raw.refId}`) });
       items.push({ label: "Add to initiative", action: () => tools.addToInitiative([raw]) });
-      if (raw.kind !== "pc") items.push({ label: `Give control\u2026${raw.controllers?.length ? ` (${raw.controllers.length})` : ""}`, action: () => giveControl([raw]) });
+      const ctlCount = raw.kind === "pc" ? (charById.get(raw.refId)?.sharedWith || []).length : (raw.controllers || []).length;
+      items.push({ label: `Give control\u2026${ctlCount ? ` (${ctlCount})` : ""}`, action: () => giveControl([raw]) });
       items.push(raw.grappledBy
         ? { label: "Release grapple", action: () => tools.releaseGrapple(raw) }
         : { label: "Grapple…", action: () => tools.chooseGrappler(raw, sx, sy) });
@@ -789,8 +837,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     const allHidden = list.every(t => t.hidden);
     const items = [{ header: `${list.length} selected` }];
     if (creatures.length) items.push({ label: "Add to initiative", action: () => tools.addToInitiative(creatures) });
-    const shareable = creatures.filter(t => t.kind !== "pc");
-    if (shareable.length) items.push({ label: "Give control\u2026", action: () => giveControl(shareable) });
+    if (creatures.length) items.push({ label: "Give control\u2026", action: () => giveControl(creatures) });
     items.push({ label: allHidden ? "\u{1F441} Show to players" : "\u{1F576} Hide from players", action: () => {
       list.forEach(t => db.tokens.update(campaignId, currentMap.id, t.id, { hidden: !allHidden }));
       toast(allHidden ? `${list.length} tokens shown to players` : `${list.length} tokens hidden from players`);
@@ -947,6 +994,13 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   // ---------------- Sidebar content ----------------
   let sheetUnsub = null;
   let sheetCharId = null;
+  // Characters this player can play: their own and any the DM shared with them
+  let dockedCharId = null, playableKey = "";
+  function playableCharacters() {
+    return party.filter(c => c.ownerUid === user.uid || (c.sharedWith || []).includes(user.uid))
+      .sort((a, b) => (b.ownerUid === user.uid) - (a.ownerUid === user.uid));
+  }
+
   // The DM's map list. Switching maps only moves the highlight, so the list (and the
   // sidebar) stay where they were scrolled; a rebuild (maps added or renamed) keeps the
   // scroll position and the filter text.
@@ -967,7 +1021,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   function buildSidebar() {
     // The player's docked sheet stays mounted (it live-updates itself); only
     // remount when the character itself changes.
-    if (!isDm && myCharacter && sheetCharId === myCharacter.id && sidebar.childElementCount) return;
+    if (!isDm && sheetCharId && sheetCharId === (dockedCharId || myCharacter?.id) && sidebar.childElementCount) return;
     sheetUnsub?.(); sheetUnsub = null; sheetCharId = null;
     const prev = mapList?.list.isConnected ? { scroll: mapList.list.scrollTop, q: mapList.filter?.value || "", page: sidebar.scrollTop } : null;
     sidebar.innerHTML = "";
@@ -979,7 +1033,16 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
         allMaps.filter(m => !q || m.name.toLowerCase().includes(q.toLowerCase())).forEach(m => {
           const btn = h("button", { class: `btn sm block ${currentMap?.id === m.id ? "primary" : ""}`, "data-map": m.id }, escapeHtml(m.name));
           btn.addEventListener("click", () => loadMap(m.id));
-          list.appendChild(btn);
+          const win = h("button", { class: "btn sm ghost vtt-map-win", type: "button", title: `Open ${m.name} in a window (keep it in view beside the main map)`, "aria-label": `Open ${m.name} in a window` }, "\u29C9");
+          win.addEventListener("click", () => mapWindows.open(m.id));
+          btn.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            showContextMenu(e.clientX, e.clientY, [
+              { label: "Show as the main map", action: () => loadMap(m.id) },
+              mapWindows.has(m.id) ? { label: "Close its window", action: () => mapWindows.close(m.id) } : { label: "Open in a window", action: () => mapWindows.open(m.id) }
+            ]);
+          });
+          list.appendChild(h("div", { class: "vtt-map-row" }, [btn, win]));
         });
       };
       let filter = null;
@@ -1001,13 +1064,22 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
         <p><b>Select</b>: drag on empty map for a box, Shift+click to add; drag any selected token to move them all. Clicking a spot with several tokens asks which one you mean; then dragging there moves that one.</p>
         <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, N snap, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
     } else {
-      sidebar.appendChild(h("h3", {}, "Your Character"));
-      if (!myCharacter) { sidebar.appendChild(h("p", {}, "You don't have a character in this campaign yet.")); return; }
+      // Their own character, plus any the DM shared with them (switch between them here)
+      const playable = playableCharacters();
+      const shown = playable.find(c => c.id === dockedCharId) || myCharacter || playable[0] || null;
+      sidebar.appendChild(h("h3", {}, shown && shown.ownerUid !== user.uid ? "Shared Character" : "Your Character"));
+      if (!shown) { sidebar.appendChild(h("p", {}, "You don't have a character in this campaign yet.")); return; }
+      if (playable.length > 1) {
+        const pick = h("select", { class: "vtt-sheet-pick", "aria-label": "Character to show" });
+        playable.forEach(c => pick.appendChild(h("option", { value: c.id, selected: c.id === shown.id ? "selected" : null }, `${escapeHtml(c.name)}${c.ownerUid === user.uid ? "" : ` (${escapeHtml(c.ownerName || "shared")})`}`)));
+        pick.addEventListener("change", () => { dockedCharId = pick.value; sheetCharId = null; buildSidebar(); });
+        sidebar.appendChild(pick);
+      }
       const host = h("div", {});
       sidebar.appendChild(host);
-      sheetCharId = myCharacter.id;
-      const mountedFor = myCharacter.id;
-      mountCharacterSheet(host, myCharacter.id, { viewerUid: user.uid, isDm: false, getAdvMode, onRoll }).then(u => {
+      sheetCharId = shown.id;
+      const mountedFor = shown.id;
+      mountCharacterSheet(host, shown.id, { viewerUid: user.uid, isDm: false, getAdvMode, onRoll }).then(u => {
         if (sheetCharId === mountedFor) sheetUnsub = u; else u?.();
       });
     }
@@ -1048,6 +1120,19 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   function loadMap(mapId) {
     if (!mapId) return;
     if (mapId === loadedMapId && currentMap) return; // already showing it
+    // A map open in a window becomes the main map, and the main map takes its window
+    if (mapWindows?.has(mapId)) {
+      const geom = mapWindows.geometry(mapId);
+      const old = loadedMapId;
+      mapWindows.close(mapId);
+      loadMainMap(mapId);
+      if (old && allMaps.some(m => m.id === old)) mapWindows.open(old, geom);
+      return;
+    }
+    loadMainMap(mapId);
+  }
+  function loadMainMap(mapId) {
+    if (isDm) { try { localStorage.setItem(`gt_vtt_main_${campaignId}`, mapId); } catch { /* blocked */ } }
     closeMapEditor();
     unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.();
     mapStages = []; unsubStages = null;
@@ -1091,11 +1176,14 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   const unsubMaps = db.maps.subscribeList(campaignId, async (list) => {
     allMaps = list;
     if (isDm) {
+      mapWindows.sync(list);
       const names = list.map(m => `${m.id}:${m.name}`).join("|");
       if (names !== mapNames) { mapNames = names; if (loadedMapId) buildSidebar(); }
-      if (!loadedMapId && list.length) loadMap(list[0].id);
+      // The DM comes back to the map they had up last (in this browser)
+      if (!loadedMapId && list.length) { let last = null; try { last = localStorage.getItem(`gt_vtt_main_${campaignId}`); } catch { /* blocked */ } loadMap(list.some(m => m.id === last) ? last : list[0].id); }
       else if (loadedMapId && !list.some(m => m.id === loadedMapId)) { loadedMapId = null; currentMap = null; if (list.length) loadMap(list[0].id); }
       else buildToolbar();
+      if (!windowsRestored && loadedMapId) { windowsRestored = true; mapWindows.restore(); }
       if (!list.length) showStageMessage("<h3>No maps yet</h3><p>Create one in Map Workshop.</p>");
     } else if (!list.length) {
       showStageMessage("<h3>No maps yet</h3><p>Your DM hasn't built one yet.</p>");
@@ -1110,7 +1198,12 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     indexCharacters();
     if (isDm) return;
     myCharacter = party.find(c => c.ownerUid === user.uid) || null;
-    if (myCharacter?.id !== lastCharId) { lastCharId = myCharacter?.id || null; buildSidebar(); }
+    const key = playableCharacters().map(c => c.id).join(",");
+    if (myCharacter?.id !== lastCharId || key !== playableKey) {
+      lastCharId = myCharacter?.id || null; playableKey = key;
+      if (dockedCharId && !key.split(",").includes(dockedCharId)) dockedCharId = null;
+      sheetCharId = null; buildSidebar();
+    }
     if (myCharacter?.currentMapId) {
       if (myCharacter.currentMapId !== loadedMapId) loadMap(myCharacter.currentMapId);
     } else {
@@ -1132,6 +1225,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     unsubCampaign();
     unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync();
     unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.(); sheetUnsub?.();
+    mapWindows?.dispose();
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("fullscreenchange", onFullscreenChange);
     document.body.classList.remove("vtt-fullscreen-open");
