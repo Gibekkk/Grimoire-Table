@@ -5,6 +5,7 @@ import { mountCharacterSheet } from "../../character-sheet.js";
 import { COVER_AC_BONUS, COVER_LABELS } from "../../rules-engine.js";
 import { navigate } from "../../router.js";
 import { loadRuleset } from "../../data-loader.js";
+import { mergeHomebrew, subscribeCampaignHomebrew, usable, ensureSharedWith } from "../../homebrew.js";
 import { pickMonster, tokenSquaresForSize, monsterImageFor, monsterDefaultArt, once } from "../../monsters.js";
 import { createCreatureTools } from "../../vtt/creature-panel.js";
 import { revealed, SIZES, CONDITION_ABBR, SPEED_ZERO, isImmobile, effectDef, hasEffect, monsterTokenStats } from "../../vtt/creatures.js";
@@ -67,8 +68,21 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     syncBadge.title = !online ? "You're offline. Changes are saved locally and will sync when you reconnect." : lastError ? String(lastError.message || lastError) : "All changes saved";
   });
 
-  const ruleset = await loadRuleset();
+  // The rules plus homebrew (the campaign's shared entries and, for the DM, their own
+  // library), kept live. Hidden homebrew stays here so tokens already using it still work;
+  // pickers leave it out.
+  const baseRuleset = await loadRuleset();
+  let ruleset = baseRuleset;
   const monstersById = new Map((ruleset.monsters || []).map(m => [m.id, m]));
+  let homebrewDocs = [];
+  function applyHomebrew(docs = homebrewDocs) {
+    homebrewDocs = docs;
+    // plus the copies characters carry (a player's own species or feats that aren't shared)
+    const extra = Object.assign({}, ...[...party, ...npcs].map(c => c.homebrew || {}));
+    ruleset = mergeHomebrew(baseRuleset, docs, { includeHidden: true, extra });
+    monstersById.clear();
+    ruleset.monsters.forEach(m => monstersById.set(m.id, m));
+  }
 
   let myCharacter = null;
   let allMaps = [];
@@ -213,9 +227,11 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   }
 
   const unsubCombat = db.combat.subscribe(campaignId, (c) => { combat = c; refreshTokens(); mapWindows?.refresh(); });
+  const unsubHomebrew = subscribeCampaignHomebrew(campaignId, isDm ? user.uid : null, (docs) => { applyHomebrew(docs); refreshTokens(); mapWindows?.refresh(); });
   function indexCharacters() {
     charById.clear();
     [...party, ...npcs].forEach(c => charById.set(c.id, c));
+    if ([...party, ...npcs].some(c => c.homebrew)) applyHomebrew();
     refreshTokens();
     mapWindows?.refresh();
   }
@@ -477,9 +493,11 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
 
   fabMonsters.addEventListener("click", async () => {
     if (!currentMap) { toast("Create a map first", "error"); return; }
-    const pick = await pickMonster(ruleset.monsters || [], { campaignId, placement: true });
+    const pick = await pickMonster((ruleset.monsters || []).filter(usable), { campaignId, placement: true });
     if (!pick) return;
     const { monster, count, hidden } = pick;
+    // The DM's own homebrew monster: share it with this campaign so players' panels show it
+    ensureSharedWith(user, monster, campaignId).then(did => { if (did) toast(`${monster.name} is now shared with this campaign`); }).catch(() => {});
     const img = await monsterImageFor(campaignId, monster);
     const sq = tokenSquaresForSize(monster.size);
     const start = viewCenterSpot(sq * Math.min(count, 4), sq * Math.ceil(count / 4));
@@ -1226,7 +1244,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     closeMapEditor();
     closeCombatDrawer();
     unsubCampaign();
-    unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync();
+    unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync(); unsubHomebrew();
     unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.(); sheetUnsub?.();
     mapWindows?.dispose();
     document.removeEventListener("keydown", onKey);

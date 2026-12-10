@@ -10,13 +10,15 @@ import { renderCharacterCreator } from "./views/character-creator-view.js";
 import { renderCharacterSheetPage } from "./views/character-sheet-view.js";
 import { renderCampaign } from "./views/campaign-view.js";
 import { renderCompendium } from "./views/compendium-view.js";
+import { renderHomebrew } from "./views/homebrew-view.js";
 
 const appRoot = document.getElementById("app");
 
 const NAV_ITEMS = [
   { path: "/dashboard", label: "Dashboard", icon: iconHome() },
   { path: "/character/new", label: "New Character", icon: iconPlus() },
-  { path: "/compendium", label: "Item Compendium", icon: iconBook() }
+  { path: "/compendium", label: "Item Compendium", icon: iconBook() },
+  { path: "/homebrew", label: "Homebrew", icon: iconFlask() }
 ];
 
 function iconHome() {
@@ -24,6 +26,9 @@ function iconHome() {
 }
 function iconBook() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h10a4 4 0 0 1 4 4v12H8a4 4 0 0 1-4-4z"/><path d="M4 16a4 4 0 0 1 4-4h10"/></svg>`;
+}
+function iconFlask() {
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/><path d="M7 15h10"/></svg>`;
 }
 function iconPlus() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>`;
@@ -217,6 +222,7 @@ function registerAllRoutes() {
   registerRoute("/character/:id", { render: renderCharacterSheetPage });
   registerRoute("/campaign/:id", { render: renderCampaign });
   registerRoute("/compendium", { render: renderCompendium });
+  registerRoute("/homebrew", { render: renderHomebrew });
 }
 
 let routesRegistered = false;

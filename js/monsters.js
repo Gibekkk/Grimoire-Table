@@ -68,6 +68,7 @@ export async function nextMonsterName(campaignId, baseName) {
 // Bundled CC0 token art (assets/monster-tokens/CREDITS.txt). Relative to index.html,
 // so a path saved on a token keeps working on any host.
 export function monsterDefaultArt(m) {
+  if (m?.imageBase64) return m.imageBase64; // homebrew monsters carry their own picture
   return m?.token ? `assets/monster-tokens/${m.token}` : null;
 }
 
@@ -166,6 +167,19 @@ export function renderMonsterList(container, monsters, onPick, { maxShown = 60, 
   const search = h("input", { type: "search", placeholder: `Search ${sorted.length} monsters by name, type, or CR (e.g. "dragon", "cr 5")\u2026`, style: "margin-bottom:10px;" });
   const countLine = h("div", { class: "meta", style: "margin-bottom:8px; opacity:0.7;" });
   const grid = h("div", { class: "grid cols-2" });
+  // Official / homebrew filter (only when there is homebrew to filter)
+  let source = "";
+  try { source = sessionStorage.getItem("gt_monster_source") || ""; } catch { /* noop */ }
+  const hasHomebrew = sorted.some(m => m.homebrew);
+  if (!hasHomebrew) source = "";
+  const sourceRow = h("div", { class: "monster-source-filter", role: "group", "aria-label": "Show monsters from" });
+  const sourceBtns = [["", "All"], ["official", "Official"], ["homebrew", `Homebrew (${sorted.filter(m => m.homebrew).length})`]].map(([v, l]) => {
+    const b = h("button", { type: "button", class: "btn sm", "data-source": v }, l);
+    b.addEventListener("click", () => { source = v; try { sessionStorage.setItem("gt_monster_source", v); } catch { /* noop */ } renderList(); });
+    sourceRow.appendChild(b);
+    return b;
+  });
+  if (hasHomebrew) container.appendChild(sourceRow);
   container.appendChild(search);
   container.appendChild(countLine);
   container.appendChild(grid);
@@ -173,9 +187,10 @@ export function renderMonsterList(container, monsters, onPick, { maxShown = 60, 
   function renderList() {
     const q = search.value.trim().toLowerCase();
     const crMatch = q.match(/^cr\s*(\S+)$/);
-    const matches = sorted.filter(m => crMatch
+    sourceBtns.forEach(b => { const on = b.dataset.source === source; b.classList.toggle("primary", on); b.setAttribute("aria-pressed", String(on)); });
+    const matches = sorted.filter(m => (!source || (source === "homebrew") === !!m.homebrew) && (crMatch
       ? String(m.cr) === crMatch[1]
-      : !q || `${m.name} ${m.creatureType} ${m.size}`.toLowerCase().includes(q));
+      : !q || `${m.name} ${m.creatureType} ${m.size} ${m.homebrew ? "homebrew" : ""}`.toLowerCase().includes(q)));
     grid.innerHTML = "";
     matches.slice(0, maxShown).forEach(m => {
       const card = h("div", { class: "choice-card monster-card" });
@@ -184,7 +199,7 @@ export function renderMonsterList(container, monsters, onPick, { maxShown = 60, 
       card.innerHTML = `
         <div class="portrait-preview">${art ? `<img src="${art}" loading="lazy">` : `<span>${escapeHtml(m.name[0].toUpperCase())}</span>`}</div>
         <div class="monster-card-text">
-          <h4>${escapeHtml(m.name)}</h4>
+          <h4>${escapeHtml(m.name)}${m.homebrew ? ` <span class="badge hb-badge">Homebrew</span>` : ""}</h4>
           <div class="meta">${escapeHtml(`${m.size} ${m.creatureType}`)} \u2022 CR ${escapeHtml(String(m.cr))} \u2022 AC ${m.ac} \u2022 HP ${m.hpAverage}</div>
           <div class="meta" style="opacity:0.7; margin-top:4px;">${escapeHtml(m.source || "")}</div>
         </div>
@@ -201,6 +216,7 @@ export function renderMonsterList(container, monsters, onPick, { maxShown = 60, 
       ? `Showing ${maxShown} of ${matches.length} \u2014 type to narrow it down.`
       : `${matches.length} monster${matches.length === 1 ? "" : "s"}`;
     if (!sorted.length) grid.appendChild(h("p", {}, "No monsters in the catalog yet."));
+    else if (!matches.length && source === "homebrew") grid.appendChild(h("p", { class: "meta" }, "No homebrew monsters match. Make them on the Homebrew page."));
   }
   search.addEventListener("input", renderList);
   renderList();

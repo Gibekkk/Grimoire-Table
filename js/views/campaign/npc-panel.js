@@ -1,6 +1,7 @@
 import { db } from "../../db.js";
 import { mountCharacterSheet } from "../../character-sheet.js";
 import { loadRuleset, findById } from "../../data-loader.js";
+import { loadHomebrewDocs, mergeHomebrew, usable, ensureSharedWith } from "../../homebrew.js";
 import { h, toast, escapeHtml } from "../../util.js";
 import { ABILITIES, ABILITY_NAMES } from "../../rules-engine.js";
 import { createNpcFromMonster, renderMonsterList, nextMonsterName, monsterImageFor } from "../../monsters.js";
@@ -12,7 +13,8 @@ export async function mountNpcPanel(container, { campaignId, user, isDm, getAdvM
     return () => {};
   }
 
-  const ruleset = await loadRuleset();
+  // Homebrew monsters too: the campaign's and the DM's own library
+  const ruleset = mergeHomebrew(await loadRuleset(), await loadHomebrewDocs({ uid: user.uid, campaignIds: [campaignId] }), { includeHidden: true });
   const listCard = h("div", { class: "card" });
   listCard.appendChild(h("h3", {}, "NPC Roster"));
   const rosterTabs = h("div", { class: "tabs" });
@@ -122,7 +124,7 @@ export async function mountNpcPanel(container, { campaignId, user, isDm, getAdvM
     card.appendChild(h("h3", {}, "Monster Catalog"));
     card.appendChild(h("p", { class: "hint" }, "For ordinary encounters, place monsters straight onto the VTT with the \u{1F409} button \u2014 they live on the map only. Use this for named, recurring monsters you want a full sheet for."));
     card.appendChild(h("p", {}, "Pick a stat block to instantly create an enemy NPC \u2014 ability scores, AC, HP, and attacks (as ready-to-roll weapons) are filled in for you. Traits and reactions land in Notes for quick reference. Every monster has default art; use \u{1F5BC} to swap in your own for every copy in this campaign."));
-    pickerCleanup = renderMonsterList(card, ruleset.monsters || [], createFromMonster, { campaignId });
+    pickerCleanup = renderMonsterList(card, (ruleset.monsters || []).filter(usable), (m) => { ensureSharedWith(user, m, campaignId).catch(() => {}); return createFromMonster(m); }, { campaignId });
     return card;
   }
 

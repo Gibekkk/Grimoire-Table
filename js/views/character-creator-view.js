@@ -1,5 +1,6 @@
 import { confirmDialog } from "../dialogs.js";
 import { loadRuleset, findById } from "../data-loader.js";
+import { loadHomebrewDocs, mergeHomebrew, homebrewSnapshot } from "../homebrew.js";
 import { db } from "../db.js";
 import { getCurrentUser } from "../auth.js";
 import { h, toast, escapeHtml } from "../util.js";
@@ -40,8 +41,12 @@ function md(text) {
 }
 
 export async function renderCharacterCreator(container) {
-  const ruleset = await loadRuleset();
   const user = getCurrentUser();
+  // The rules plus homebrew: the player's own library and what's shared in their campaigns
+  // (hidden entries aren't offered)
+  let campaignIds = [];
+  try { campaignIds = (await db.campaigns.listMine(user.uid)).map(c => c.id); } catch { /* offline */ }
+  const ruleset = mergeHomebrew(await loadRuleset(), await loadHomebrewDocs({ uid: user.uid, campaignIds }));
   let state = newBuildState(ruleset);
   let saving = false;
 
@@ -1038,6 +1043,9 @@ export async function renderCharacterCreator(container) {
     btn.disabled = true; btn.textContent = "Creating…";
     try {
       const character = buildCharacter(state, ruleset, user);
+      // Homebrew it uses travels with it, so its sheet works for the DM and the party too
+      const hb = homebrewSnapshot(character, ruleset);
+      if (hb && Object.keys(hb).length) character.homebrew = hb;
       const { items, gold } = startingInventory(state, ruleset);
       character.currency = { cp: 0, sp: 0, ep: 0, gp: gold, pp: 0 };
       const id = await db.characters.create(character);

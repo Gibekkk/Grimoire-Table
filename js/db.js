@@ -126,7 +126,7 @@ const localDb = {
       delete campaigns[campaignId];
       writeTable("campaigns", campaigns);
 
-      ["logs", "notes", "partyInventory", "relationships", "maps", "componentFolders", "componentLibrary", "monsterImages", "combat"].forEach(name => {
+      ["logs", "notes", "partyInventory", "relationships", "maps", "componentFolders", "componentLibrary", "monsterImages", "combat", "campaignHomebrew"].forEach(name => {
         const t = readTable(name);
         if (campaignId in t) { delete t[campaignId]; writeTable(name, t); }
       });
@@ -645,6 +645,52 @@ const localDb = {
     }
   },
 
+  // Homebrew: each creator's library (homebrew), plus a copy of every entry they share
+  // into a campaign (campaignHomebrew), which that campaign's members can read.
+  homebrew: {
+    async create(data) {
+      const all = readTable("homebrew");
+      const id = uid("hb");
+      all[id] = { id, ...data };
+      writeTable("homebrew", all);
+      return id;
+    },
+    async update(id, patch) {
+      const all = readTable("homebrew");
+      if (!all[id]) return;
+      Object.assign(all[id], patch);
+      writeTable("homebrew", all);
+    },
+    async remove(id) {
+      const all = readTable("homebrew");
+      delete all[id];
+      writeTable("homebrew", all);
+    },
+    async listMine(uidVal) {
+      return Object.values(readTable("homebrew")).filter(d => d.ownerUid === uidVal);
+    },
+    subscribeMine(uidVal, cb) {
+      return subscribeTable("homebrew", () => cb(Object.values(readTable("homebrew")).filter(d => d.ownerUid === uidVal)));
+    },
+    async setCampaignCopy(campaignId, id, data) {
+      const all = readTable("campaignHomebrew");
+      all[campaignId] = all[campaignId] || {};
+      all[campaignId][id] = { ...data, id };
+      writeTable("campaignHomebrew", all);
+    },
+    async removeCampaignCopy(campaignId, id) {
+      const all = readTable("campaignHomebrew");
+      if (all[campaignId]) delete all[campaignId][id];
+      writeTable("campaignHomebrew", all);
+    },
+    async listCampaign(campaignId) {
+      return Object.values(readTable("campaignHomebrew")[campaignId] || {});
+    },
+    subscribeCampaign(campaignId, cb) {
+      return subscribeTable("campaignHomebrew", () => cb(Object.values(readTable("campaignHomebrew")[campaignId] || {})));
+    }
+  },
+
   combat: {
     async get(campaignId) {
       const combat = readTable("combat");
@@ -767,6 +813,7 @@ const firestoreDb = {
       await deleteAllDocs("campaigns", campaignId, "relationships");
       await deleteAllDocs("campaigns", campaignId, "componentFolders");
       await deleteAllDocs("campaigns", campaignId, "componentLibrary");
+      await deleteAllDocs("campaigns", campaignId, "homebrew");
       await deleteAllDocs("campaigns", campaignId, "monsterImages");
       await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "combat", "state")).catch(() => {});
 
@@ -1254,6 +1301,61 @@ const firestoreDb = {
       let unsub = () => {};
       initFirebase().then(({ db, fx }) => {
         unsub = fx.onSnapshot(fx.collection(db, "campaigns", campaignId, "relationships"), (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/relationships`));
+      });
+      return () => unsub();
+    }
+  },
+
+  homebrew: {
+    async create(data) {
+      const { db, fx } = await initFirebase();
+      const ref = fx.doc(fx.collection(db, "homebrew"));
+      await fx.setDoc(ref, data);
+      return ref.id;
+    },
+    async update(id, patch) {
+      const { db, fx } = await initFirebase();
+      await fx.updateDoc(fx.doc(db, "homebrew", id), patch);
+    },
+    async remove(id) {
+      const { db, fx } = await initFirebase();
+      await fx.deleteDoc(fx.doc(db, "homebrew", id));
+    },
+    async listMine(uidVal) {
+      const { db, fx } = await initFirebase();
+      const snap = await fx.getDocs(fx.query(fx.collection(db, "homebrew"), fx.where("ownerUid", "==", uidVal)));
+      return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    },
+    subscribeMine(uidVal, cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        const q = fx.query(fx.collection(db, "homebrew"), fx.where("ownerUid", "==", uidVal));
+        unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed("homebrew", () => cb([])));
+      });
+      return () => unsub();
+    },
+    async setCampaignCopy(campaignId, id, data) {
+      const { db, fx } = await initFirebase();
+      await fx.setDoc(fx.doc(db, "campaigns", campaignId, "homebrew", id), data);
+    },
+    async removeCampaignCopy(campaignId, id) {
+      const { db, fx } = await initFirebase();
+      await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "homebrew", id));
+    },
+    async listCampaign(campaignId) {
+      const { db, fx } = await initFirebase();
+      try {
+        const snap = await fx.getDocs(fx.collection(db, "campaigns", campaignId, "homebrew"));
+        return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      } catch (e) {
+        console.warn(`[grimoire] Couldn't read homebrew for campaign ${campaignId}:`, e?.message);
+        return [];
+      }
+    },
+    subscribeCampaign(campaignId, cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        unsub = fx.onSnapshot(fx.collection(db, "campaigns", campaignId, "homebrew"), (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/homebrew`, () => cb([])));
       });
       return () => unsub();
     }

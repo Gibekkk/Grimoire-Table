@@ -2,6 +2,9 @@
 // tool and ammunition (PHB 2024) with its description, open to everyone using the site.
 import { h, escapeHtml } from "../util.js";
 import { loadRuleset } from "../data-loader.js";
+import { db } from "../db.js";
+import { getCurrentUser } from "../auth.js";
+import { loadHomebrewDocs, mergeHomebrew } from "../homebrew.js";
 import { itemInfoHtml } from "../item-info.js";
 
 const RARITIES = ["Common", "Uncommon", "Rare", "Very Rare", "Legendary", "Artifact"];
@@ -9,7 +12,11 @@ const TABS = [["magic", "Magic Items"], ["weapons", "Weapons"], ["armor", "Armor
 const PAGE = 60;
 
 export async function renderCompendium(container) {
-  const ruleset = await loadRuleset();
+  // Plus homebrew magic items: your library and what's shared in your campaigns
+  const user = getCurrentUser();
+  let campaignIds = [];
+  try { campaignIds = (await db.campaigns.listMine(user.uid)).map(c => c.id); } catch { /* offline */ }
+  const ruleset = mergeHomebrew(await loadRuleset(), await loadHomebrewDocs({ uid: user.uid, campaignIds }));
   const eq = ruleset.equipment || {};
   const main = h("div", { class: "main compendium" });
   main.appendChild(h("h1", {}, "Item Compendium"));
@@ -33,18 +40,20 @@ export async function renderCompendium(container) {
   [...new Set((ruleset.magicItems || []).map(m => m.type).filter(Boolean))].sort().forEach(t => type.appendChild(h("option", { value: t }, t)));
   const attune = h("select", { "aria-label": "Attunement" });
   [["", "Attunement: any"], ["yes", "Requires attunement"], ["no", "No attunement"]].forEach(([v, l]) => attune.appendChild(h("option", { value: v }, l)));
+  const source = h("select", { "aria-label": "Source" });
+  [["", "Any source"], ["official", "Official"], ["homebrew", "Homebrew"]].forEach(([v, l]) => source.appendChild(h("option", { value: v }, l)));
   const count = h("span", { class: "meta" });
-  [search, rarity, type, attune, count].forEach(el => controls.appendChild(el));
+  [search, rarity, type, attune, source, count].forEach(el => controls.appendChild(el));
 
   function rows() {
     const q = search.value.trim().toLowerCase();
     const match = (...parts) => !q || parts.some(p => String(p || "").toLowerCase().includes(q));
     if (tab === "magic") {
       return (ruleset.magicItems || [])
-        .filter(m => (!rarity.value || (m.rarity || "").startsWith(rarity.value)) && (!type.value || m.type === type.value) && (!attune.value || !!m.attunement === (attune.value === "yes")))
+        .filter(m => (!rarity.value || (m.rarity || "").startsWith(rarity.value)) && (!type.value || m.type === type.value) && (!attune.value || !!m.attunement === (attune.value === "yes")) && (!source.value || (source.value === "homebrew") === !!m.homebrew))
         .filter(m => match(m.name, m.description, m.type))
         .sort((a, b) => a.name.localeCompare(b.name))
-        .map(m => ({ id: `magic:${m.id}`, name: m.name, meta: `${m.type || ""}${m.rarity ? ` • ${m.rarity}` : ""}${m.attunement ? " • attunement" : ""}`, rarity: m.rarity, found: { kind: "magic", entry: m } }));
+        .map(m => ({ id: `magic:${m.id}`, name: m.name, meta: `${m.type || ""}${m.rarity ? ` • ${m.rarity}` : ""}${m.attunement ? " • attunement" : ""}${m.homebrew ? ` • homebrew by ${m.homebrew.ownerName || "someone"}` : ""}`, rarity: m.rarity, homebrew: !!m.homebrew, found: { kind: "magic", entry: m } }));
     }
     if (tab === "rules") {
       return [...Object.entries(eq.properties || {}).map(([k, v]) => ({ id: `p:${k}`, name: k, meta: "Weapon property", text: v })),
@@ -59,7 +68,7 @@ export async function renderCompendium(container) {
 
   function draw() {
     [...tabs.children].forEach(b => b.classList.toggle("active", b.dataset.id === tab));
-    [rarity, type, attune].forEach(el => { el.style.display = tab === "magic" ? "" : "none"; });
+    [rarity, type, attune, source].forEach(el => { el.style.display = tab === "magic" ? "" : "none"; });
     const all = rows();
     count.textContent = `${all.length} item${all.length === 1 ? "" : "s"}`;
     list.innerHTML = "";
@@ -67,7 +76,7 @@ export async function renderCompendium(container) {
     all.slice(0, shown).forEach(r => {
       const row = h("div", { class: "compendium-row" });
       const btn = h("button", { class: "compendium-toggle", type: "button", "aria-expanded": String(open.has(r.id)) },
-        `<span class="arrow">${open.has(r.id) ? "▾" : "▸"}</span> <b>${escapeHtml(r.name)}</b>${r.rarity ? ` <span class="badge rarity-${r.rarity.toLowerCase().split(" (")[0].replace(/\s+/g, "-")}">${escapeHtml(r.rarity)}</span>` : ""} <span class="meta">${escapeHtml(r.meta || "")}</span>`);
+        `<span class="arrow">${open.has(r.id) ? "▾" : "▸"}</span> <b>${escapeHtml(r.name)}</b>${r.homebrew ? ` <span class="badge hb-badge">Homebrew</span>` : ""}${r.rarity ? ` <span class="badge rarity-${r.rarity.toLowerCase().split(" (")[0].replace(/\s+/g, "-")}">${escapeHtml(r.rarity)}</span>` : ""} <span class="meta">${escapeHtml(r.meta || "")}</span>`);
       const body = h("div", { class: "compendium-body" }, r.text ? `<p>${escapeHtml(r.text)}</p>` : open.has(r.id) ? itemInfoHtml(ruleset, r.found) : "");
       body.hidden = !open.has(r.id);
       btn.addEventListener("click", () => {
@@ -88,7 +97,7 @@ export async function renderCompendium(container) {
     b.addEventListener("click", () => { tab = id; shown = PAGE; try { sessionStorage.setItem("gt_compendium_tab", id); } catch { /* noop */ } draw(); });
     tabs.appendChild(b);
   });
-  [search, rarity, type, attune].forEach(el => el.addEventListener(el === search ? "input" : "change", () => { shown = PAGE; draw(); }));
+  [search, rarity, type, attune, source].forEach(el => el.addEventListener(el === search ? "input" : "change", () => { shown = PAGE; draw(); }));
   more.addEventListener("click", () => { shown += PAGE; draw(); });
   draw();
 }

@@ -589,7 +589,7 @@ export function createCreatureTools(ctx) {
     const loot = lootOf(token);
     const cr = token.stats?.cr;
     const picks = [];
-    for (let i = 0; i < n; i++) { const it = rollMagicItem(ctx.ruleset()?.magicItems || [], cr, loot.hoardThemes || []); if (it) picks.push({ ...magicLootEntry(it), source: "rolled" }); }
+    for (let i = 0; i < n; i++) { const it = rollMagicItem((ctx.ruleset()?.magicItems || []).filter(i => !i.homebrew || i.homebrew.enabled !== false), cr, loot.hoardThemes || []); if (it) picks.push({ ...magicLootEntry(it), source: "rolled" }); }
     if (!picks.length) { toast("No magic items rolled (the table gave 0)"); return; }
     await saveLoot(token, { ...loot, items: [...loot.items, ...picks] });
     toast(`Rolled ${picks.map(p => `${p.name} (${p.rarity})`).join(", ")}`);

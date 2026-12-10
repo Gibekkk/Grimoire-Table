@@ -1,5 +1,6 @@
 import { db } from "./db.js";
-import { loadRuleset, findById } from "./data-loader.js";
+import { findById } from "./data-loader.js";
+import { loadRulesetForCharacter, homebrewSnapshot } from "./homebrew.js";
 import { h, toast, escapeHtml, attachRollMenu } from "./util.js";
 import {
   ABILITIES, abilityModifier, effectiveAbilityModifier, formatModifier, proficiencyBonus,
@@ -20,12 +21,14 @@ import { renderDescriptionTab } from "./sheet/sheet-description.js";
 
 // opts: viewerUid, isDm, onRoll(spec), getAdvMode(), readOnly
 export async function mountCharacterSheet(container, characterId, opts = {}) {
-  const ruleset = await loadRuleset();
   let character = await db.characters.get(characterId);
   if (!character) {
     container.innerHTML = `<div class="empty-state"><h3>Character not found</h3></div>`;
     return () => {};
   }
+  // The rules plus homebrew this character can use (its campaign's, the viewer's own library
+  // when it's theirs to play) and the copies it carries of homebrew it already uses
+  const ruleset = await loadRulesetForCharacter(character, { viewerUid: opts.viewerUid });
   let inventory = [];
   let campaignName = null;
   let activeTab = "core";
@@ -40,10 +43,20 @@ export async function mountCharacterSheet(container, characterId, opts = {}) {
   const canEditCore = (isOwner || isShared || opts.isDm) && !opts.readOnly;
   const canEditVitals = (isOwner || isShared || opts.isDm) && !opts.readOnly;
   const canManageXp = (isOwner || opts.isDm) && !opts.readOnly;
+  // Homebrew it uses was edited since (or it predates carrying copies): refresh its copies
+  if (canEditCore) {
+    const hb = homebrewSnapshot(character, ruleset);
+    if (hb) { character.homebrew = hb; db.characters.update(characterId, { homebrew: hb }); }
+  }
 
 
   function patch(partial) {
     Object.assign(character, partial);
+    // Picked a homebrew spell, feat...? Keep the character's copies current
+    if (!("homebrew" in partial)) {
+      const hb = homebrewSnapshot(character, ruleset);
+      if (hb) { character.homebrew = hb; partial = { ...partial, homebrew: hb }; }
+    }
     db.characters.update(characterId, partial);
     render();
     // Let the sidebar (name / level list) refresh without a page change
