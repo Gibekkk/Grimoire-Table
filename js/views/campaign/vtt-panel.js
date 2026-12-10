@@ -1064,7 +1064,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
         <h4>Quick help</h4>
         <p><b>Click</b> a creature: HP, conditions, defenses, rolls, loot.</p>
         <p><b>Right-click</b> a token: hide, size, grapple, initiative.</p>
-        <p><b>Select</b>: drag on empty map for a box, Shift+click to add; drag any selected token to move them all. Clicking a spot with several tokens asks which one you mean; then dragging there moves that one.</p>
+        <p><b>Select</b>: drag on empty map for a box; hold Shift to select without moving anything (Shift+drag adds another box, Shift+click adds or removes a token); drag any selected token to move them all. Clicking a spot with several tokens asks which one you mean; then dragging there moves that one.</p>
         <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
     } else {
       // Their own character, plus any the DM shared with them (switch between them here)

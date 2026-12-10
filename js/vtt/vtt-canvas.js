@@ -14,7 +14,8 @@
 // Mouse: left button selects/drags tokens and shapes (or uses the active tool),
 // right button drags to pan — a right click that doesn't move opens the context
 // action instead (token menu, remove shape, reset ruler). In Select, dragging on
-// empty map draws a selection box and Shift+click adds or removes a token; dragging
+// empty map draws a selection box; with Shift held nothing moves: Shift+drag boxes more
+// tokens into the selection (even starting on one) and Shift+click toggles one; dragging
 // any selected token moves the whole selection. Tokens always snap to whole squares
 // (half squares for Tiny); shapes snap too unless Alt is held. A selected square or cone
 // shows a round handle to rotate it.
@@ -698,6 +699,16 @@ export class VttCanvas {
     if (e.button !== 0) return;
 
     if (this.tool === "select") {
+      // Shift never moves anything: Shift+drag draws a selection box (even starting on a
+      // token) that adds to the selection, so several areas can be gathered one after
+      // another; Shift+click adds or removes the token under the pointer.
+      if (e.shiftKey && e.pointerType !== "touch") {
+        const under = this._pickToken(world);
+        this.drag = { type: "marquee", startWorld: world, startScreen: { x: sx, y: sy }, add: true, moved: false,
+          toggle: under && this.opts.canMoveToken(under) ? under.id : null };
+        this._markDirty();
+        return;
+      }
       // The rotate handle of the selected shape comes first: it can sit over a token
       const sel = this.selectedShape;
       const hd = sel && this._canMoveShape(sel) ? this._rotateHandle(sel) : null;
@@ -711,14 +722,6 @@ export class VttCanvas {
         if (!this.opts.canMoveToken(token)) {
           this.drag = { type: "click", token, startScreen: { x: sx, y: sy }, moved: false };
           this._markDirty();
-          return;
-        }
-        if (e.shiftKey) {
-          // Shift+click adds to or removes from the selection
-          const ids = new Set(this.selectedIds);
-          ids.has(token.id) ? ids.delete(token.id) : ids.add(token.id);
-          this.setSelection(ids);
-          this.drag = { type: "noop" };
           return;
         }
         if (!this.selectedIds.has(token.id)) this.setSelection([token.id]);
@@ -739,7 +742,7 @@ export class VttCanvas {
       const shape = this._shapeAt(world.x, world.y);
       if (shape && this._canMoveShape(shape)) {
         this.selectedShape = shape;
-        if (!e.shiftKey) this.setSelection([]);
+        this.setSelection([]);
         const origGrid = shape.kind === "cone" ? { x: shape.originX, y: shape.originY } : { x: shape.x, y: shape.y };
         this.drag = { type: "shape-drag", shape, startWorld: world, startScreen: { x: sx, y: sy }, origGrid, moved: false };
         this._markDirty();
@@ -750,8 +753,8 @@ export class VttCanvas {
       if (e.pointerType === "touch") {
         this.drag = { type: "pan", button: 0, startScreen: { x: sx, y: sy }, startPan: { ...this.pan }, moved: false };
       } else {
-        // Empty map: drag a box to select tokens (Shift keeps the current selection)
-        this.drag = { type: "marquee", startWorld: world, startScreen: { x: sx, y: sy }, add: e.shiftKey, moved: false };
+        // Empty map: drag a box to select tokens
+        this.drag = { type: "marquee", startWorld: world, startScreen: { x: sx, y: sy }, add: false, moved: false };
       }
       this._markDirty();
       return;
@@ -957,6 +960,11 @@ export class VttCanvas {
           return p.x < x1 && p.x + s.x > x0 && p.y < y1 && p.y + s.y > y0;
         }).map(t => t.id);
         this.setSelection(drag.add ? [...this.selectedIds, ...hit] : hit);
+      } else if (drag.toggle) {
+        // Shift+click on a token
+        const ids = new Set(this.selectedIds);
+        ids.has(drag.toggle) ? ids.delete(drag.toggle) : ids.add(drag.toggle);
+        this.setSelection([...ids]);
       } else if (!drag.add) {
         this.setSelection([]);
       }
