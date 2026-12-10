@@ -43,7 +43,7 @@ export function createMapWindows(deps) {
 
   function open(mapId, geom = null) {
     if (wins.has(mapId)) { const w = wins.get(mapId); if (w.min) { w.min = false; place(w); } focus(w); return w; }
-    if (mapId === deps.mainMapId()) return null;
+    if (mapId === deps.mainMapId()) { deps.onIsMain?.(); return null; }
     if (wins.size >= MAX_WINDOWS) { deps.onTooMany?.(MAX_WINDOWS); return null; }
     const n = wins.size;
     const w = {

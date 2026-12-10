@@ -15,8 +15,8 @@
 // right button drags to pan — a right click that doesn't move opens the context
 // action instead (token menu, remove shape, reset ruler). In Select, dragging on
 // empty map draws a selection box and Shift+click adds or removes a token; dragging
-// any selected token moves the whole selection. Tokens snap to whole squares (half
-// squares for Tiny) unless snapping is off or Alt is held. A selected square or cone
+// any selected token moves the whole selection. Tokens always snap to whole squares
+// (half squares for Tiny); shapes snap too unless Alt is held. A selected square or cone
 // shows a round handle to rotate it.
 //
 // Stacking: tokens are drawn by layer (scenery under creatures; Bring to front / Send
@@ -281,13 +281,13 @@ export class VttCanvas {
     this._drawOrder = [...this.tokens].sort((a, b) => layer(a) - layer(b) || area(b) - area(a) || (a.z || 0) - (b.z || 0));
   }
 
-  setSnap(on) { this.snap = !!on; }
+  setSnap() { this.snap = true; } // always on (kept so older callers don't break)
   setSelection(ids) { this.selectedIds = new Set(ids); this._markDirty(); this.opts.onSelectionChanged?.([...this.selectedIds]); }
   get selectedTokens() { return this.tokens.filter(t => this.selectedIds.has(t.id)); }
 
-  // Grid position for a token: whole squares (half squares for Tiny) when snapping
-  _snapPos(t, x, y, free) {
-    if (!this.snap || free) return { x: Math.max(0, Math.round(x * 4) / 4), y: Math.max(0, Math.round(y * 4) / 4) };
+  // Grid position for a token: always whole squares (half squares for Tiny). There's no
+  // free placement: a token between squares is ambiguous for reach, cover and AoE.
+  _snapPos(t, x, y) {
     const step = (t.w || 1) < 1 ? 0.5 : 1;
     return { x: Math.max(0, Math.round(x / step) * step), y: Math.max(0, Math.round(y / step) * step) };
   }
@@ -845,14 +845,14 @@ export class VttCanvas {
         this._markDirty();
         return;
       }
-      const p = this._snapPos(t, grid.x, grid.y, e.altKey);
+      const p = this._snapPos(t, grid.x, grid.y);
       t._previewX = p.x; t._previewY = p.y;
       // The rest of the selection moves by the same number of squares
       const dx = p.x - origin.x, dy = p.y - origin.y;
       this.drag.group.forEach(g => {
         const o = this._byId.get(g.id);
         if (!o) return;
-        const q = this._snapPos(o, g.x + dx, g.y + dy, e.altKey);
+        const q = this._snapPos(o, g.x + dx, g.y + dy);
         o._previewX = q.x; o._previewY = q.y;
       });
       this._markDirty();
@@ -968,7 +968,7 @@ export class VttCanvas {
       } else if (t._st?.follow) {
         this.opts.onGrappledMoved?.(t, t._st.follow.dx, t._st.follow.dy);
       } else {
-        const fallback = this._snapPos(t, t.x, t.y, e.altKey);
+        const fallback = this._snapPos(t, t.x, t.y);
         this._dropToken(t, t._previewX ?? fallback.x, t._previewY ?? fallback.y);
         drag.group.forEach(g => {
           const o = this._byId.get(g.id);

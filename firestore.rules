@@ -42,21 +42,36 @@ service cloud.firestore {
         allow update: if isMember(campaignId);
 
         match /tokens/{tokenId} {
-          function tokenOwnerUid() {
-            return exists(/databases/$(database)/documents/characters/$(resource.data.refId))
-              ? get(/databases/$(database)/documents/characters/$(resource.data.refId)).data.ownerUid
-              : null;
+          function charOf(id) {
+            return exists(/databases/$(database)/documents/characters/$(id))
+              ? get(/databases/$(database)/documents/characters/$(id)).data
+              : {};
+          }
+          // A player character this player owns, or one the DM shared with them
+          function playsPc(tok) {
+            return tok.kind == "pc" && (
+              charOf(tok.refId).get('ownerUid', null) == request.auth.uid ||
+              request.auth.uid in charOf(tok.refId).get('sharedWith', [])
+            );
+          }
+          function grapplerPath() {
+            return /databases/$(database)/documents/campaigns/$(campaignId)/maps/$(mapId)/tokens/$(resource.data.grappledBy);
           }
           allow read: if isMember(campaignId);
           allow create, delete: if isDm(campaignId);
           allow update: if isDm(campaignId) || (
             isMember(campaignId) && (
-              (resource.data.kind == "pc" && tokenOwnerUid() == request.auth.uid) ||
+              playsPc(resource.data) ||
               resource.data.kind == "loot" ||
               // Creatures the DM handed to this player (summons, companions): they may move
               // and run them, but not change who controls them, their visibility or what they are
               (request.auth.uid in resource.data.get('controllers', []) &&
-                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['x', 'y', 'z', 'stats', 'grappledBy', 'grappleOffset', 'grappleOffsets', 'condSources']))
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['x', 'y', 'z', 'stats', 'grappledBy', 'grappleOffset', 'grappleOffsets', 'condSources'])) ||
+              // A creature being grappled moves along when the grappler's player drags the grappler
+              (resource.data.get('grappledBy', null) != null &&
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly(['x', 'y', 'z', 'grappleOffset']) &&
+                exists(grapplerPath()) &&
+                (playsPc(get(grapplerPath()).data) || request.auth.uid in get(grapplerPath()).data.get('controllers', [])))
             )
           );
         }

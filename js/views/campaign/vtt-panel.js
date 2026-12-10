@@ -142,6 +142,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     onTokenMoved: (mapId, _canvas, t, x, y) => db.tokens.update(campaignId, mapId, t.id, t.z ? { x, y, z: t.z } : { x, y }),
     onTokenMenu: (mapId, t, sx, sy) => showWindowTokenMenu(mapId, t, sx, sy),
     onMakeMain: (mapId) => loadMap(mapId),
+    onIsMain: () => toast(allMaps.length > 1 ? "That's the main map already: open a different map in a window" : "Make a second map in Map Workshop to open it in a window beside this one", "error"),
     onTooMany: (n) => toast(`Up to ${n} map windows at once: close one first`, "error")
   }) : null;
   if (mapWindows) new ResizeObserver(() => mapWindows.fit()).observe(canvasHost);
@@ -166,7 +167,10 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   }
 
   // ---------------- Token decoration (what the canvas draws on each creature) ----------------
+  // list: the tokens t is among (its map's, for map windows). Never pass decorate to
+  // .map() directly: the index would arrive as the list.
   function decorate(t, list = tokens) {
+    if (!Array.isArray(list)) list = tokens;
     if (t.kind === "component") return t;
     const st = tools.stateOf(t);
     if (!st) return t;
@@ -200,7 +204,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     setTimeout(() => {
       refreshQueued = false;
       // A player still sees a hidden creature they control (faded, as the DM does)
-      canvas.setTokens(tokens.filter(t => isDm || !t.hidden || controls(t)).map(decorate).map(withLayoutPreview));
+      canvas.setTokens(tokens.filter(t => isDm || !t.hidden || controls(t)).map(t => decorate(t)).map(withLayoutPreview));
       renderPopup();
       renderTurnBar();
       tools.reconcile();
@@ -273,15 +277,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   dimStrengthWrap.appendChild(dimStrength);
 
   let vttFullscreen = false;
-  // Snap to grid is on unless this person turned it off (hold Alt to place freely either way)
-  try { canvas.setSnap(localStorage.getItem("gt_vtt_snap") !== "0"); } catch { /* noop */ }
-  const snapBtn = toolButton({ icon: "#", label: "Snap", title: "Snap tokens and shapes to the grid (N). Hold Alt while dragging to place freely." }, () => setSnap(!canvas.snap));
-  function setSnap(on) {
-    canvas.setSnap(on);
-    try { localStorage.setItem("gt_vtt_snap", on ? "1" : "0"); } catch { /* noop */ }
-    syncToolbar();
-    toast(on ? "Snap to grid on" : "Snap to grid off \u2014 tokens can sit between squares");
-  }
+  // Tokens always snap to the grid (no free placement)
   const toolButtons = new Map();
 
   function toolButton({ icon, label, title }, onClick, extraClass = "") {
@@ -306,7 +302,6 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     }
     mapEditBtn.classList.toggle("active", !!mapEdit);
     initiativeBtn.classList.toggle("active", !!combatDrawer);
-    snapBtn.classList.toggle("active", canvas.snap);
     fsBtn.classList.toggle("active", vttFullscreen);
     fsBtn.querySelector(".lbl").textContent = vttFullscreen ? "Exit" : "Full";
   }
@@ -389,7 +384,6 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
 
     const group = (items) => { const g = h("div", { class: "vtt-tool-group" }); items.forEach(i => g.appendChild(i)); toolbar.appendChild(g); return g; };
     const toolsGroup = group(TOOLS.map(t => { const b = toolButton(t, () => setTool(t.id)); toolButtons.set(t.id, b); return b; }));
-    toolsGroup.appendChild(snapBtn);
     if (isDm) {
       const fogGroup = group(FOG_TOOLS.map(t => { const b = toolButton(t, () => setTool(t.id)); toolButtons.set(t.id, b); return b; }));
       fogGroup.appendChild(fogSliderWrap);
@@ -427,6 +421,16 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
       allMaps.forEach(m => mapSel.appendChild(h("option", { value: m.id, selected: currentMap?.id === m.id ? "selected" : null }, m.name)));
       mapSel.addEventListener("change", () => loadMap(mapSel.value));
       toolbar.appendChild(mapSel);
+      // Map windows: keep other maps in view beside this one
+      const winBtn = toolButton({ icon: "\u29C9", label: "Windows", title: "Open other maps in floating windows over this one" }, () => {
+        const r = winBtn.getBoundingClientRect();
+        const others = allMaps.filter(m => m.id !== currentMap?.id);
+        const items = [{ header: "Map windows" }];
+        if (!others.length) items.push({ label: "No other maps yet", action: () => {} });
+        others.forEach(m => items.push({ label: `${mapWindows.has(m.id) ? "\u2713 " : ""}${m.name}`, action: () => { mapWindows.has(m.id) ? mapWindows.close(m.id) : mapWindows.open(m.id); } }));
+        showContextMenu(r.left, r.bottom + 4, items);
+      });
+      toolbar.appendChild(winBtn);
       toolbar.appendChild(stageSel);
       renderStageSel();
     }
@@ -544,9 +548,9 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   async function handleTokenMoved(token, x, y, followers = []) {
     const mapId = currentMap.id;
     await db.tokens.update(campaignId, mapId, token.id, token.z ? { x, y, z: token.z } : { x, y });
-    // The DM writes followers directly; for a player dragging a grappled monster the
-    // DM's client catches up (players may only write their own token).
-    if (isDm) await Promise.all(followers.map(f => db.tokens.update(campaignId, mapId, f.token.id, { x: f.x, y: f.y })));
+    // Whoever drags the grappler moves what it holds (the rules let a grappler's player write
+    // its followers). The DM's client still corrects them if a write doesn't land.
+    await Promise.allSettled(followers.map(f => db.tokens.update(campaignId, mapId, f.token.id, { x: f.x, y: f.y })));
     if (token.kind === "pc" || token.kind === "npc") {
       const coverType = canvas.tokenOverlapsCover(token);
       const character = charById.get(token.refId) || await db.characters.get(token.refId);
@@ -983,7 +987,6 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     const tool = [...TOOLS, ...(isDm ? FOG_TOOLS : [])].find(t => t.key === k);
     if (tool) { setTool(tool.id); e.preventDefault(); return; }
     if (k === "f") { toggleVttFullscreen(); e.preventDefault(); }
-    else if (k === "n") { setSnap(!canvas.snap); e.preventDefault(); }
     else if (k === "i") { toggleCombatDrawer(); e.preventDefault(); }
     else if (k === "+" || k === "=") canvas.zoomBy(1.15);
     else if (k === "-") canvas.zoomBy(0.85);
@@ -1062,7 +1065,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
         <p><b>Click</b> a creature: HP, conditions, defenses, rolls, loot.</p>
         <p><b>Right-click</b> a token: hide, size, grapple, initiative.</p>
         <p><b>Select</b>: drag on empty map for a box, Shift+click to add; drag any selected token to move them all. Clicking a spot with several tokens asks which one you mean; then dragging there moves that one.</p>
-        <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, N snap, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
+        <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
     } else {
       // Their own character, plus any the DM shared with them (switch between them here)
       const playable = playableCharacters();
