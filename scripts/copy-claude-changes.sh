@@ -94,6 +94,17 @@ FILES=(
   "scripts/rules-build/items_raw.py"
   "scripts/rules-build/layout_cols.py"
   "scripts/rules-build/subclass_spells.py"
+  "scripts/rules-build/build_books.py"
+  "js/ai/store.js"
+  "js/ai/providers.js"
+  "js/ai/context.js"
+  "js/ai/markdown.js"
+  "js/ai/actions.js"
+  "js/ai/chat.js"
+  "js/ai/summaries.js"
+  "js/ai/knowledge.js"
+  "js/views/ai-view.js"
+  "js/views/campaign/story-panel.js"
 )
 
 if [ "$SRC" = "$DEST" ]; then

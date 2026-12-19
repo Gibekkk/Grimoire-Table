@@ -18,6 +18,8 @@ import { renderSpellsTab } from "./sheet/sheet-spells.js";
 import { renderFeatsTab } from "./sheet/sheet-feats.js";
 import { renderInventoryTab } from "./sheet/sheet-inventory.js";
 import { renderDescriptionTab } from "./sheet/sheet-description.js";
+import { setAiContext } from "./ai/context.js";
+import { characterDetail } from "./ai/summaries.js";
 
 // opts: viewerUid, isDm, onRoll(spec), getAdvMode(), readOnly
 export async function mountCharacterSheet(container, characterId, opts = {}) {
@@ -692,5 +694,9 @@ export async function mountCharacterSheet(container, characterId, opts = {}) {
   if (character.campaignId) db.campaigns.get(character.campaignId).then(c => { campaignName = c?.name || null; scheduleRender(); });
   ready = true;
   await render();
-  return () => { ready = false; unsubChar(); unsubInv(); };
+  // The AI assistant can read the sheet of a character this viewer plays (or runs, as DM)
+  const unsubAi = canEditCore || canEditVitals
+    ? setAiContext(`sheet:${characterId}`, () => ({ label: `${character.isNpc ? "NPC" : "Character"} ${character.name}`, text: characterDetail(character, ruleset, inventory) }))
+    : () => {};
+  return () => { ready = false; unsubChar(); unsubInv(); unsubAi(); };
 }

@@ -11,7 +11,7 @@ const MAX_WINDOWS = 4;
 const MIN_W = 260, MIN_H = 180;
 
 // deps: { host, campaignId, uid, mapName(id), mainMapId(), decorate(t, tokens), canMove(t),
-//         onTokenMoved(mapId, canvas, token, x, y, followers), onTokenMenu(mapId, token, sx, sy, mapTokens),
+//         onTokenMoved(mapId, canvas, token, x, y, followers), onTokenMenu(mapId, token, sx, sy, mapTokens, selection),
 //         onMakeMain(mapId), onTooMany() }
 export function createMapWindows(deps) {
   const { host, campaignId } = deps;
@@ -95,7 +95,8 @@ export function createMapWindows(deps) {
       // Grapples are run from the main map, where their follow rules live
       canMoveToken: (t) => deps.canMove(t) && !t.grappledBy && !Object.keys(t.grappleOffsets || {}).length,
       onTokenMoved: (t, x, y, followers) => deps.onTokenMoved(mapId, w.canvas, t, x, y, followers),
-      onTokenContextMenu: (t, sx, sy) => deps.onTokenMenu(mapId, w.tokens.find(x => x.id === t.id) || t, sx, sy, w.tokens),
+      onTokenContextMenu: (t, sx, sy) => deps.onTokenMenu(mapId, w.tokens.find(x => x.id === t.id) || t, sx, sy, w.tokens,
+        w.canvas.selectedTokens.map(s => w.tokens.find(x => x.id === s.id)).filter(Boolean)),
       isDm: true, currentUid: deps.uid
     });
     w.canvas.setViewKey(`win:${campaignId}:${mapId}`);
@@ -157,6 +158,7 @@ export function createMapWindows(deps) {
   return {
     open, close,
     has: (mapId) => wins.has(mapId),
+    clearSelection: (mapId) => wins.get(mapId)?.canvas.setSelection([]),
     get count() { return wins.size; },
     geometry: (mapId) => { const w = wins.get(mapId); return w ? { x: w.x, y: w.y, w: w.w, h: w.h, min: w.min } : null; },
     // Combat turn, conditions or characters changed: redraw every window's tokens

@@ -266,6 +266,33 @@ const localDb = {
     }
   },
 
+  story: {
+    // Campaign story planner: sessions, arcs, quests and lore in one list (see story-panel.js)
+    async add(campaignId, entry) {
+      const t = readTable("story");
+      t[campaignId] = t[campaignId] || {};
+      const id = uid("story");
+      t[campaignId][id] = { ...entry, createdAt: Date.now(), updatedAt: Date.now() };
+      writeTable("story", t);
+      return id;
+    },
+    async update(campaignId, id, patch) {
+      const t = readTable("story");
+      if (t[campaignId]?.[id]) { Object.assign(t[campaignId][id], patch, { updatedAt: Date.now() }); writeTable("story", t); }
+    },
+    async remove(campaignId, id) {
+      const t = readTable("story");
+      if (t[campaignId]) { delete t[campaignId][id]; writeTable("story", t); }
+    },
+    subscribe(campaignId, cb) {
+      return subscribeTable("story", () => cb(Object.entries(readTable("story")[campaignId] || {}).map(([id, e]) => ({ id, ...e }))));
+    },
+    // What players may see: entries the DM shared
+    subscribeRevealed(campaignId, cb) {
+      return subscribeTable("story", () => cb(Object.entries(readTable("story")[campaignId] || {}).map(([id, e]) => ({ id, ...e })).filter(e => e.revealed === true)));
+    }
+  },
+
   notes: {
     async add(campaignId, note) {
       const notes = readTable("notes");
@@ -961,6 +988,38 @@ const firestoreDb = {
       initFirebase().then(({ db, fx }) => {
         const q = fx.query(fx.collection(db, "campaigns", campaignId, "partyInventory"), fx.orderBy("createdAt", "asc"));
         unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/partyInventory`));
+      });
+      return () => unsub();
+    }
+  },
+
+  story: {
+    async add(campaignId, entry) {
+      const { db, fx } = await initFirebase();
+      const ref = await fx.addDoc(fx.collection(db, "campaigns", campaignId, "story"), { ...entry, createdAt: fx.serverTimestamp(), updatedAt: fx.serverTimestamp() });
+      return ref.id;
+    },
+    async update(campaignId, id, patch) {
+      const { db, fx } = await initFirebase();
+      await fx.updateDoc(fx.doc(db, "campaigns", campaignId, "story", id), { ...patch, updatedAt: fx.serverTimestamp() });
+    },
+    async remove(campaignId, id) {
+      const { db, fx } = await initFirebase();
+      await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "story", id));
+    },
+    subscribe(campaignId, cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        unsub = fx.onSnapshot(fx.collection(db, "campaigns", campaignId, "story"), (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/story`));
+      });
+      return () => unsub();
+    },
+    // Players may only read shared entries, so their query asks for exactly those
+    subscribeRevealed(campaignId, cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        const q = fx.query(fx.collection(db, "campaigns", campaignId, "story"), fx.where("revealed", "==", true));
+        unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed(`campaigns/${campaignId}/story (shared)`));
       });
       return () => unsub();
     }

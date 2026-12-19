@@ -1072,6 +1072,22 @@ export class VttCanvas {
     this._markDirty();
   }
 
+  // Whether a world point (px) is on screen, at least `margin` screen px inside the edge
+  isWorldPointVisible(wx, wy, margin = 48) {
+    const { clientWidth: w, clientHeight: h } = this.container;
+    if (!w || !h) return true;
+    const sx = this.pan.x + wx * this.zoom, sy = this.pan.y + wy * this.zoom;
+    return sx >= margin && sy >= margin && sx <= w - margin && sy <= h - margin;
+  }
+  // Pans so a world point (px) is in the middle of the view (zoom unchanged)
+  centerOnWorld(wx, wy) {
+    const { clientWidth: w, clientHeight: h } = this.container;
+    if (!w || !h) return;
+    this.pan = { x: w / 2 - wx * this.zoom, y: h / 2 - wy * this.zoom };
+    this._hasSavedView = true;
+    this._markDirty();
+  }
+
   zoomBy(factor) {
     const { clientWidth: w, clientHeight: h } = this.container;
     const worldBefore = this.screenToWorld(w / 2, h / 2);

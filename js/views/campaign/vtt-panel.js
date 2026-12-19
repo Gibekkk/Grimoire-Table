@@ -14,6 +14,8 @@ import { createMapLayoutSession, renderMapForm } from "../../vtt/map-editor.js";
 import { showStage } from "../../vtt/map-stages.js";
 import { createMapWindows } from "../../vtt/map-windows.js";
 import { openDialog, confirmDialog, chooseDialog } from "../../dialogs.js";
+import { setAiContext } from "../../ai/context.js";
+import { findMonster } from "../../ai/actions.js";
 
 // Decoded map backgrounds and token images live in vtt-canvas.js's shared
 // session cache (loadImageCached), so switching maps never re-decodes them.
@@ -154,7 +156,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     decorate: (t, list) => decorate(t, list),
     canMove: () => true,
     onTokenMoved: (mapId, _canvas, t, x, y) => db.tokens.update(campaignId, mapId, t.id, t.z ? { x, y, z: t.z } : { x, y }),
-    onTokenMenu: (mapId, t, sx, sy, list) => showWindowTokenMenu(mapId, t, sx, sy, list),
+    onTokenMenu: (mapId, t, sx, sy, list, selection) => showWindowTokenMenu(mapId, t, sx, sy, list, selection),
     onMakeMain: (mapId) => loadMap(mapId),
     onIsMain: () => toast(allMaps.length > 1 ? "That's the main map already: open a different map in a window" : "Make a second map in Map Workshop to open it in a window beside this one", "error"),
     onTooMany: (n) => toast(`Up to ${n} map windows at once: close one first`, "error")
@@ -162,20 +164,55 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   if (mapWindows) new ResizeObserver(() => mapWindows.fit()).observe(canvasHost);
   let windowsRestored = false;
 
-  // A token in a map window: show/hide it, or bring it over to the main map
-  function showWindowTokenMenu(mapId, t, sx, sy, mapTokens = [t]) {
-    const items = [{ header: t.name || "Token" }];
-    items.push({ label: t.hidden ? "\u{1F441} Show to players" : "\u{1F576} Hide from players", action: () => db.tokens.update(campaignId, mapId, t.id, { hidden: !t.hidden }) });
+  // A token in a map window: show/hide it, or send it to the main map or any other map.
+  // Right-clicking one of several selected tokens acts on all of them.
+  function showWindowTokenMenu(mapId, t, sx, sy, mapTokens = [t], selection = []) {
+    const group = selection.length > 1 && selection.some(s => s.id === t.id) ? selection : [t];
+    const many = group.length > 1;
+    const what = many ? `${group.length} tokens` : (t.name || "Token");
+    const items = [{ header: what }];
+    const anyHidden = group.some(x => x.hidden);
+    const them = many ? " them" : "";
+    items.push({ label: anyHidden ? `\u{1F441} Show${them} to players` : `\u{1F576} Hide${them} from players`,
+      action: () => Promise.all(group.map(x => db.tokens.update(campaignId, mapId, x.id, { hidden: !anyHidden }))) });
     if (currentMap && currentMap.id !== mapId) {
-      items.push({ label: `Move to ${currentMap.name || "the main map"}`, action: async () => {
-        const vc = canvas.screenToWorld(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2); // the middle of the main view
-        const g = currentMap.gridPx || 70;
-        const moved = await transferTokens(mapId, currentMap.id, [t], mapTokens, { x: Math.floor(vc.x / g), y: Math.floor(vc.y / g) });
-        toast(`${t.name || "Token"}${moved.length > 1 ? ` and ${moved.length - 1} it's grappling` : ""} moved to ${currentMap.name || "the main map"}`);
+      items.push({ label: `Move ${many ? `${group.length} ` : ""}to ${currentMap.name || "the main map"}`, action: async () => {
+        mapWindows?.clearSelection(mapId);
+        const moved = await transferTokens(mapId, currentMap.id, group, mapTokens, mainViewSpawn(group));
+        const extra = moved.length - group.length;
+        toast(`${what}${extra > 0 ? ` (and ${extra} they're grappling)` : ""} moved to ${currentMap.name || "the main map"}`);
       } });
     }
+    if (allMaps.length > 2 || (allMaps.length > 1 && currentMap?.id === mapId)) items.push({ label: `Move ${many ? `${group.length} ` : ""}to another map\u2026`, action: () => moveTokensToMap(group, { fromId: mapId, all: mapTokens }) });
     items.push({ label: "Make this the main map", action: () => loadMap(mapId) });
     showContextMenu(sx, sy, items);
+  }
+
+  // Where tokens arriving on the main map land: in formation, centred in the DM's view
+  function mainViewSpawn(list) {
+    const vc = canvas.screenToWorld(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2);
+    const g = currentMap?.gridPx || 70;
+    const w = Math.max(...list.map(t => t.x + (t.w || 1))) - Math.min(...list.map(t => t.x));
+    const ht = Math.max(...list.map(t => t.y + (t.h || 1))) - Math.min(...list.map(t => t.y));
+    return { x: Math.floor(vc.x / g - w / 2), y: Math.floor(vc.y / g - ht / 2) };
+  }
+
+  // Players: when their character's token ends up where they can't see it (the DM moved
+  // it to another map, or across this one), their view goes to it
+  let lastMinePos = null;
+  function followMine() {
+    if (isDm || !myCharacter) return;
+    const t = tokens.find(x => x.kind === "pc" && x.refId === myCharacter.id);
+    if (!t) return;
+    const key = `${loadedMapId}:${t.x},${t.y}`;
+    if (key === lastMinePos) return;
+    lastMinePos = key;
+    requestAnimationFrame(() => {
+      const g = currentMap?.gridPx || 70;
+      const { w, h: tall } = tools.footprint(t);
+      const cx = (t.x + w / 2) * g, cy = (t.y + tall / 2) * g;
+      if (!canvas.isWorldPointVisible(cx, cy)) canvas.centerOnWorld(cx, cy);
+    });
   }
 
   // ---------------- Token decoration (what the canvas draws on each creature) ----------------
@@ -505,6 +542,13 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     const pick = await pickMonster((ruleset.monsters || []).filter(usable), { campaignId, placement: true });
     if (!pick) return;
     const { monster, count, hidden } = pick;
+    const names = await placeMonsters(monster, count, hidden);
+    toast(`${count > 1 ? `${count} × ${monster.name}` : names[0]} placed${hidden ? " (hidden from players)" : ""}`);
+  });
+
+  // Puts `count` of a monster in the middle of the view, up to 4 to a row. `offsetRows`
+  // starts lower down (several groups at once). Resolves to the token names.
+  async function placeMonsters(monster, count, hidden, offsetRows = 0) {
     // The DM's own homebrew monster: share it with this campaign so players' panels show it
     ensureSharedWith(user, monster, campaignId).then(did => { if (did) toast(`${monster.name} is now shared with this campaign`); }).catch(() => {});
     const img = await monsterImageFor(campaignId, monster);
@@ -514,10 +558,43 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     // Not awaited one by one: on a slow connection each write waits for the server
     await Promise.all(names.map((name, i) => addToken({
       kind: "monster", monsterId: monster.id, name, imageBase64: img || null,
-      x: start.x + (i % 4) * sq, y: start.y + Math.floor(i / 4) * sq, w: sq, h: sq,
+      x: start.x + (i % 4) * sq, y: start.y + offsetRows + Math.floor(i / 4) * sq, w: sq, h: sq,
       hidden: !!hidden, stats: monsterTokenStats(monster)
     })));
-    toast(`${count > 1 ? `${count} × ${monster.name}` : names[0]} placed${hidden ? " (hidden from players)" : ""}`);
+    return names;
+  }
+
+  // What the AI assistant sees of the VTT: the open map and who's on it (players only
+  // what they can see), and for the DM a way to place the monsters it suggests
+  const unsubAi = setAiContext("vtt", () => {
+    if (!currentMap) return null;
+    const g = currentMap.gridPx || 70;
+    const shown = tokens.filter(t => t.kind !== "component" && (isDm || !t.hidden));
+    const lines = [`Map open in the VTT: "${currentMap.name}" (${Math.round((currentMap.widthPx || 0) / g)} × ${Math.round((currentMap.heightPx || 0) / g)} squares).`];
+    if (shown.length) lines.push(`Creatures on it:\n${shown.slice(0, 40).map(t => {
+      const st = tools.stateOf(t);
+      const seen = isDm || t.kind === "pc" || controls(t) || revealed(t, "details");
+      return `- ${tools.displayName(t)} (${t.kind}) at square ${Math.round(t.x)},${Math.round(t.y)}${t.hidden ? ", hidden from players" : ""}${seen && st ? `, HP ${st.hp.current}/${st.hp.max}${st.conditions.length ? `, ${st.conditions.join(", ")}` : ""}` : ""}`;
+    }).join("\n")}`);
+    const cur = combat?.active ? combat.combatants?.[combat.currentTurnIndex] : null;
+    if (cur) lines.push(`In combat, round ${combat.round || 1}; it's ${cur.name}'s turn.`);
+    return {
+      label: `Map ${currentMap.name}`, text: lines.join("\n"),
+      actions: isDm ? { place: async (list) => {
+        const placed = [], missing = [];
+        let row = 0;
+        for (const req of list.slice(0, 8)) {
+          const m = findMonster(ruleset, req.monster || req.name || req.id);
+          if (!m) { missing.push(req.monster || req.name || "?"); continue; }
+          const count = Math.max(1, Math.min(12, parseInt(req.count, 10) || 1));
+          await placeMonsters(m, count, req.hidden !== false && !!req.hidden, row);
+          row += tokenSquaresForSize(m.size) * Math.ceil(count / 4) + 1;
+          placed.push(`${count > 1 ? `${count} × ` : ""}${m.name}`);
+        }
+        if (!placed.length) throw new Error(`Couldn't find ${missing.join(", ")} in the rules or homebrew`);
+        return `Placed ${placed.join(", ")} on ${currentMap.name}${missing.length ? ` (not found: ${missing.join(", ")})` : ""}`;
+      } } : {}
+    };
   });
 
   fabCharacters.addEventListener("click", async () => {
@@ -732,8 +809,9 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
 
   // Sends tokens to another map, keeping how they stand relative to each other (a party
   // walking through a door arrives in formation). PCs' players follow them there.
-  async function moveTokensToMap(list) {
-    const others = allMaps.filter(m => m.id !== currentMap?.id);
+  // fromId/all: a map window's map and tokens (default: the main map)
+  async function moveTokensToMap(list, { fromId = currentMap?.id, all = tokens } = {}) {
+    const others = allMaps.filter(m => m.id !== fromId);
     if (!others.length || !list.length) return;
     const r = await openDialog({
       title: list.length === 1 ? `Move ${list[0].name} to\u2026` : `Move ${list.length} tokens to\u2026`,
@@ -745,9 +823,10 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     });
     if (!r?.map) return;
     const target = others.find(m => m.id === r.map);
-    if (list.some(t => t.id === openTokenId)) closePopup();
-    canvas.setSelection([]);
-    const moved = await transferTokens(currentMap.id, target.id, list, tokens, { x: 2, y: 2 });
+    if (fromId === currentMap?.id) { if (list.some(t => t.id === openTokenId)) closePopup(); canvas.setSelection([]); }
+    else mapWindows?.clearSelection(fromId);
+    const spawn = target.id === currentMap?.id ? mainViewSpawn(list) : { x: 2, y: 2 };
+    const moved = await transferTokens(fromId, target.id, list, all, spawn);
     const extra = moved.length - list.length;
     toast(`Moved ${list.length === 1 ? list[0].name : `${list.length} tokens`}${extra > 0 ? ` (and ${extra} they're grappling)` : ""} to ${target.name}`);
     if (r.go.includes("go")) loadMap(target.id);
@@ -1251,7 +1330,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     unsubDim = db.dimMask.subscribe(campaignId, mapId, (doc) => canvas.setDimMask(doc?.dataUrl || null));
     if (isDm) unsubStages = db.mapStages.subscribe(campaignId, mapId, (list) => { mapStages = list; renderStageSel(); });
     tokensLoaded = false;
-    unsubTokens = db.tokens.subscribe(campaignId, mapId, (t) => { tokens = t; tokensLoaded = true; refreshTokens(); if (isDm) shareControlledNpcs(); });
+    unsubTokens = db.tokens.subscribe(campaignId, mapId, (t) => { tokens = t; tokensLoaded = true; refreshTokens(); if (isDm) shareControlledNpcs(); else followMine(); });
     unsubShapes = db.shapes.subscribe(campaignId, mapId, (list) => { docShapes = list; refreshShapes(); });
     unsubFogs = db.maps.subscribe(campaignId, mapId, (m) => {
       if (!m) return;
@@ -1318,7 +1397,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     closeMapEditor();
     closeCombatDrawer();
     unsubCampaign();
-    unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync(); unsubHomebrew();
+    unsubMaps(); unsubParty(); unsubNpcs(); unsubCombat(); unsubSync(); unsubHomebrew(); unsubAi();
     unsubTokens?.(); unsubMap?.(); unsubFogs?.(); unsubFogMask?.(); unsubShapes?.(); unsubDim?.(); unsubStages?.(); sheetUnsub?.();
     mapWindows?.dispose();
     document.removeEventListener("keydown", onKey);

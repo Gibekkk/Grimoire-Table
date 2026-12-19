@@ -11,6 +11,8 @@ import { renderCharacterSheetPage } from "./views/character-sheet-view.js";
 import { renderCampaign } from "./views/campaign-view.js";
 import { renderCompendium } from "./views/compendium-view.js";
 import { renderHomebrew } from "./views/homebrew-view.js";
+import { renderAiAssistants } from "./views/ai-view.js";
+import { mountAiChat } from "./ai/chat.js";
 
 const appRoot = document.getElementById("app");
 
@@ -18,7 +20,8 @@ const NAV_ITEMS = [
   { path: "/dashboard", label: "Dashboard", icon: iconHome() },
   { path: "/character/new", label: "New Character", icon: iconPlus() },
   { path: "/compendium", label: "Item Compendium", icon: iconBook() },
-  { path: "/homebrew", label: "Homebrew", icon: iconFlask() }
+  { path: "/homebrew", label: "Homebrew", icon: iconFlask() },
+  { path: "/ai", label: "AI Assistants", icon: iconChat() }
 ];
 
 function iconHome() {
@@ -29,6 +32,9 @@ function iconBook() {
 }
 function iconFlask() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6M10 3v6L4.5 19a1.5 1.5 0 0 0 1.3 2h12.4a1.5 1.5 0 0 0 1.3-2L14 9V3"/><path d="M7 15h10"/></svg>`;
+}
+function iconChat() {
+  return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>`;
 }
 function iconPlus() {
   return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>`;
@@ -85,6 +91,8 @@ function buildShell() {
 
   const shell = h("div", { class: "shell" }, [sidebar, main]);
   appRoot.appendChild(shell);
+  // The floating AI assistant button, on every page
+  if (user) mountAiChat(appRoot, user);
 
   if (!shellListenersBound) {
     shellListenersBound = true;
@@ -223,6 +231,7 @@ function registerAllRoutes() {
   registerRoute("/campaign/:id", { render: renderCampaign });
   registerRoute("/compendium", { render: renderCompendium });
   registerRoute("/homebrew", { render: renderHomebrew });
+  registerRoute("/ai", { render: renderAiAssistants });
 }
 
 let routesRegistered = false;
@@ -242,6 +251,7 @@ onAuthChange((user) => {
     charListEl = null;
     campaignListEl = null;
     appRoot.innerHTML = "";
+    document.body.classList.remove("has-ai-fab");
     renderLogin(appRoot);
   }
 });

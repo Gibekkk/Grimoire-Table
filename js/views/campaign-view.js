@@ -13,6 +13,10 @@ import { mountMapWorkshopPanel } from "./campaign/map-workshop-panel.js";
 import { mountVttPanel } from "./campaign/vtt-panel.js";
 import { mountInitiativeModal } from "./campaign/initiative-modal.js";
 import { mountRollOverlay } from "./campaign/roll-overlay.js";
+import { mountStoryPanel, storySummary } from "./campaign/story-panel.js";
+import { setAiContext, once } from "../ai/context.js";
+import { characterLine } from "../ai/summaries.js";
+import { loadRuleset } from "../data-loader.js";
 
 export async function renderCampaign(container, params) {
   const user = getCurrentUser();
@@ -60,7 +64,8 @@ export async function renderCampaign(container, params) {
     { id: "vtt", label: "VTT" },
     { id: "loot", label: "Party Loot" }
   ];
-  if (isDm) tabDefs.push({ id: "npcs", label: "NPCs" }, { id: "social", label: "Social" }, { id: "workshop", label: "Map Workshop" }, { id: "notes", label: "DM Notes" });
+  if (isDm) tabDefs.push({ id: "npcs", label: "NPCs" }, { id: "social", label: "Social" }, { id: "workshop", label: "Map Workshop" }, { id: "story", label: "Story" }, { id: "notes", label: "DM Notes" });
+  else tabDefs.push({ id: "story", label: "Journal" });
   const panelHost = h("div", {});
 
   let activeUnmount = null;
@@ -104,6 +109,8 @@ export async function renderCampaign(container, params) {
       adopt(mountSocialPanel(panelHost, ctx));
     } else if (tabId === "workshop") {
       adopt(mountMapWorkshopPanel(panelHost, ctx));
+    } else if (tabId === "story") {
+      adopt(mountStoryPanel(panelHost, ctx));
     } else if (tabId === "notes") {
       adopt(mountDmNotesPanel(panelHost, { campaignId: campaign.id }));
     }
@@ -130,5 +137,23 @@ export async function renderCampaign(container, params) {
   const unsubModal = mountInitiativeModal(campaign.id, user, (entry) => db.log.add(campaign.id, entry));
   const unsubRollOverlay = mountRollOverlay(campaign.id);
 
-  return () => { mountToken++; activeUnmount?.(); unsubModal(); unsubRollOverlay(); };
+  // What the AI assistant knows about this campaign: the party, and for the DM the NPCs
+  const unsubAi = setAiContext("campaign", async () => {
+    const [ruleset, party, npcs, story] = await Promise.all([
+      loadRuleset(),
+      once(cb => db.characters.subscribeCampaignParty(campaign.id, cb)),
+      isDm ? once(cb => db.characters.subscribeCampaignNpcs(campaign.id, cb)) : Promise.resolve([]),
+      once(cb => isDm ? db.story.subscribe(campaign.id, cb) : db.story.subscribeRevealed(campaign.id, cb)).catch(() => [])
+    ]);
+    const lines = [`Campaign "${campaign.name}". The user is ${isDm ? "the Dungeon Master" : "a player"}.`];
+    const players = Object.entries(campaign.memberNames || {}).filter(([uid]) => uid !== campaign.dmUid).map(([, n]) => n);
+    if (players.length) lines.push(`Players: ${players.join(", ")}`);
+    if (party.length) lines.push(`Party:\n${party.map(c => `- ${characterLine(c, ruleset)}`).join("\n")}`);
+    if (npcs.length) lines.push(`NPCs on the roster:\n${npcs.slice(0, 30).map(c => `- ${characterLine(c, ruleset)}`).join("\n")}`);
+    const st = storySummary(story || [], isDm);
+    if (st) lines.push(`Story so far (${isDm ? "the DM's planner" : "what the DM shared"}):\n${st}`);
+    return { label: `Campaign ${campaign.name}`, text: lines.join("\n"), campaignId: campaign.id, campaignName: campaign.name, isDm };
+  });
+
+  return () => { mountToken++; activeUnmount?.(); unsubModal(); unsubRollOverlay(); unsubAi(); };
 }
