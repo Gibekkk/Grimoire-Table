@@ -25,6 +25,9 @@ const SOURCE_CONDITIONS = { Frightened: "Who is it afraid of?", Charmed: "Who ch
 const ui = { amount: "", dmgType: "", open: {}, privateRolls: false };
 try { ui.privateRolls = sessionStorage.getItem("gt_vtt_private_rolls") === "1"; } catch { /* noop */ }
 
+// Token outline colours, to tell sides apart at a glance
+export const RING_COLORS = [["#3fae5a", "Ally (green)"], ["#d0453b", "Enemy (red)"], ["#e0b340", "Neutral (yellow)"], ["#3d7fd9", "Blue"], ["#9a5bd6", "Purple"], ["#f2f2f2", "White"]];
+
 // ctx: { campaignId, user, isDm, mapId(), tokens(), ready(), charOf(token), monsterOf(token), ruleset(), combat(), artOf(token) }
 export function createCreatureTools(ctx) {
   const isCreature = (t) => t && (t.kind === "pc" || t.kind === "npc" || t.kind === "monster");
@@ -107,13 +110,15 @@ export function createCreatureTools(ctx) {
     db.combat.set(ctx.campaignId, { combatants: combat.combatants.map(c => c.id === id ? { ...c, name: shown, dmName: real } : c) });
   }
 
-  // NPC state lives on the NPC's character doc, which only the DM may write, so a
-  // player controlling an NPC moves it but can't edit it
+  // Who may change a creature: the DM; a PC's owner; and players the DM gave control
+  // (a PC or NPC is shared through its character's sharedWith, a monster through the token)
   function canEdit(token) {
     if (ctx.isDm) return true;
-    if (token.kind === "pc") { const c = ctx.charOf(token); return c?.ownerUid === ctx.user.uid || (c?.sharedWith || []).includes(ctx.user.uid); }
+    if (token.kind === "pc" || token.kind === "npc") { const c = ctx.charOf(token); return (token.kind === "pc" && c?.ownerUid === ctx.user.uid) || (c?.sharedWith || []).includes(ctx.user.uid); }
     return token.kind === "monster" && controls(token);
   }
+  // This viewer runs the creature: moves it, grapples with it, lets go of what it holds
+  const runs = (token) => !!token && (canEdit(token) || controls(token));
 
   async function patchState(token, patch) {
     if (token.kind === "monster") {
@@ -159,6 +164,11 @@ export function createCreatureTools(ctx) {
     const place = { x: grappler.x + off.dx, y: grappler.y + off.dy, grappledBy: grappler.id, grappleOffset: off };
     const conditions = withCondition(st.conditions, "Grappled", true);
     toast(`${st.name} is Grappled by ${displayName(grappler)} \u2014 it moves with them, and they can drag it around to any side`);
+    if (target.kind !== "monster" && !canEdit(target)) {
+      // Someone else's character: the DM's screen adds the condition (grappleSync)
+      await db.tokens.update(ctx.campaignId, ctx.mapId(), target.id, { ...place, grappleSync: "add" });
+      return;
+    }
     if (target.kind === "monster") {
       const stats = { ...(target.stats || {}), conditions };
       target.stats = stats;
@@ -178,6 +188,11 @@ export function createCreatureTools(ctx) {
       const stats = { ...(target.stats || {}), conditions: withCondition(st.conditions, "Grappled", false) };
       target.stats = stats;
       await db.tokens.update(ctx.campaignId, ctx.mapId(), target.id, { ...clear, stats });
+      return;
+    }
+    if (target.kind !== "monster" && !canEdit(target)) {
+      // Letting go of someone else's character: the DM's screen clears the condition
+      await db.tokens.update(ctx.campaignId, ctx.mapId(), target.id, { ...clear, grappleSync: hadCondition ? "remove" : null });
       return;
     }
     await Promise.all([db.tokens.update(ctx.campaignId, ctx.mapId(), target.id, clear), hadCondition ? patchState(target, { conditions: withCondition(st.conditions, "Grappled", false) }) : null]);
@@ -200,12 +215,44 @@ export function createCreatureTools(ctx) {
 
   // Menu of creatures that could be the grappler, closest first
   function chooseGrappler(target, x, y) {
-    const others = ctx.tokens().filter(t => t.id !== target.id && isCreature(t)).map(t => ({ t, gap: footprintGap(target, t) })).sort((a, b) => a.gap - b.gap);
+    const others = ctx.tokens().filter(t => t.id !== target.id && isCreature(t) && (ctx.isDm || !t.hidden)).map(t => ({ t, gap: footprintGap(target, t) })).sort((a, b) => a.gap - b.gap);
     if (!others.length) { toast("No other creature on this map to grapple with", "error"); return; }
     const items = [{ header: `Who grapples ${target.name}?` }];
     others.slice(0, 14).forEach(({ t, gap }) => items.push({
       label: `${displayName(t)} \u2022 ${distanceFt(target, t)} ft${gap > 0 ? " (pulled adjacent)" : ""}`,
       action: () => startGrapple(target, t)
+    }));
+    showContextMenu(x, y, items);
+  }
+
+  // Outline colour for tokens this viewer runs (the DM: any)
+  function ringMenu(list, x, y) {
+    const mine = list.filter(t => ctx.isDm || runs(t));
+    if (!mine.length) return;
+    const set = (color) => Promise.all(mine.map(t => db.tokens.update(ctx.campaignId, ctx.mapId(), t.id, { ringColor: color })))
+      .catch(e => toast(`Couldn't change the outline: ${e?.message || e}`, "error"));
+    const dot = (c) => `<span class="ring-dot" style="background:${c}"></span>`;
+    const items = [{ header: mine.length === 1 ? `Outline of ${escapeHtml(displayName(mine[0]))}` : `Outline of ${mine.length} tokens` }];
+    RING_COLORS.forEach(([c, label]) => items.push({ label: `${dot(c)} ${label}`, action: () => set(c) }));
+    items.push({ label: `${dot("conic-gradient(red, yellow, lime, aqua, blue, magenta, red)")} Custom\u2026`, action: () => {
+      const pick = h("input", { type: "color", value: mine[0].ringColor || "#ffffff", style: "position:fixed;left:-100px;top:0;opacity:0" });
+      document.body.appendChild(pick);
+      pick.addEventListener("change", () => { set(pick.value); pick.remove(); });
+      pick.addEventListener("blur", () => setTimeout(() => pick.remove(), 500));
+      pick.click();
+    } });
+    items.push({ label: "Default", action: () => set(null) });
+    showContextMenu(x, y, items);
+  }
+
+  // Menu of creatures this one could grapple, closest first
+  function chooseTarget(grappler, x, y) {
+    const others = ctx.tokens().filter(t => t.id !== grappler.id && isCreature(t) && !t.grappledBy && (ctx.isDm || !t.hidden)).map(t => ({ t, gap: footprintGap(grappler, t) })).sort((a, b) => a.gap - b.gap);
+    if (!others.length) { toast("No other creature on this map to grapple", "error"); return; }
+    const items = [{ header: `Who does ${displayName(grappler)} grapple?` }];
+    others.slice(0, 14).forEach(({ t, gap }) => items.push({
+      label: `${displayName(t)} \u2022 ${distanceFt(grappler, t)} ft${gap > 0 ? " (pulled adjacent)" : ""}`,
+      action: () => conditionImmunities(stateOf(t)).includes("Grappled") ? toast(`${displayName(t)} is immune to Grappled`, "error") : startGrapple(t, grappler)
     }));
     showContextMenu(x, y, items);
   }
@@ -248,9 +295,18 @@ export function createCreatureTools(ctx) {
   // a PC that drags a monster, which their own client isn't allowed to write).
   const reconciling = new Set();
   const noCondSince = new Map();
+  const missingSince = new Map();
   function reconcile() {
     if (!ctx.isDm) return;
     ctx.tokens().forEach(t => {
+      // A player grappled (or let go of) someone else's character: apply the condition for them
+      if (t.grappleSync && !reconciling.has(t.id) && stateOf(t)) {
+        const add = t.grappleSync === "add" && !!t.grappledBy;
+        reconciling.add(t.id);
+        Promise.all([patchState(t, { conditions: withCondition(stateOf(t).conditions, "Grappled", add) }), db.tokens.update(ctx.campaignId, ctx.mapId(), t.id, { grappleSync: null })])
+          .finally(() => setTimeout(() => reconciling.delete(t.id), 400));
+        return;
+      }
       if (!t.grappledBy || reconciling.has(t.id)) return;
       const g = tokenById(t.grappledBy);
       const st = stateOf(t);
@@ -264,6 +320,13 @@ export function createCreatureTools(ctx) {
         if (Date.now() - since < GRAPPLE_GRACE_MS) { setTimeout(reconcile, GRAPPLE_GRACE_MS + 50); return; }
       }
       noCondSince.delete(t.id);
+      // A grappler that's missing may still be arriving (both moved to this map together)
+      if (!g) {
+        const since = missingSince.get(t.id) ?? Date.now();
+        missingSince.set(t.id, since);
+        if (Date.now() - since < GRAPPLE_GRACE_MS) { setTimeout(reconcile, GRAPPLE_GRACE_MS + 50); return; }
+      }
+      missingSince.delete(t.id);
       const broken = !g || noCond || (gs && (gs.dead || isIncapacitated(gs.conditions)));
       reconciling.add(t.id);
       const done = () => setTimeout(() => reconciling.delete(t.id), 400);
@@ -743,7 +806,7 @@ export function createCreatureTools(ctx) {
       const row = h("div", { class: "cp-note" });
       const extra = held.some(t => !dragFree(token, t));
       row.innerHTML = `<b>Grappling ${held.map(t => escapeHtml(displayName(t))).join(", ")}</b>${extra ? " — each foot moved costs 1 extra foot while dragging." : ""}`;
-      if (ctx.isDm) held.forEach(t => { const b = h("button", { class: "btn sm ghost" }, `Release ${t.name}`); b.addEventListener("click", () => releaseGrapple(t)); row.appendChild(b); });
+      if (runs(token)) held.forEach(t => { const b = h("button", { class: "btn sm ghost" }, `Release ${escapeHtml(displayName(t))}`); b.addEventListener("click", () => releaseGrapple(t)); row.appendChild(b); });
       el.appendChild(row);
     }
 
@@ -781,7 +844,7 @@ export function createCreatureTools(ctx) {
 
   // The DM, or the player whose PC is the grappler, can reposition what it holds
   function canMoveHeld(g) {
-    return ctx.isDm || (g.kind === "pc" && ctx.charOf(g)?.ownerUid === ctx.user.uid) || controls(g);
+    return ctx.isDm || runs(g);
   }
 
   function effectChips(token, st, interactive) {
@@ -1221,9 +1284,19 @@ export function createCreatureTools(ctx) {
       const ini = h("button", { class: "btn sm", title: "Add to the initiative order (rolls for monsters)" }, "⚔ Initiative");
       ini.addEventListener("click", () => addToInitiative([token]));
       row.appendChild(ini);
-      const gr = h("button", { class: "btn sm", title: token.grappledBy ? "End this grapple" : "Pick who grapples this creature" }, token.grappledBy ? "Release" : "Grapple…");
+    }
+    if (st && runs(token)) {
+      const gr = h("button", { class: "btn sm", title: token.grappledBy ? "End this grapple" : "Pick who grapples this creature" }, token.grappledBy ? "Release" : "Grappled by…");
       gr.addEventListener("click", () => token.grappledBy ? releaseGrapple(token) : (conditionImmunities(stateOf(token)).includes("Grappled") ? toast(`${st.name} is immune to Grappled`, "error") : chooseGrappler(token, gr.getBoundingClientRect().left, gr.getBoundingClientRect().bottom)));
       row.appendChild(gr);
+      const gt = h("button", { class: "btn sm", title: "This creature grabs another one" }, "Grapple a creature…");
+      gt.addEventListener("click", () => chooseTarget(token, gt.getBoundingClientRect().left, gt.getBoundingClientRect().bottom));
+      row.appendChild(gt);
+    }
+    if (ctx.isDm || runs(token)) {
+      const oc = h("button", { class: "btn sm", title: "Outline colour, to tell allies from enemies" }, `<span class="ring-dot" style="background:${/^#[0-9a-f]{6}$/i.test(token.ringColor || "") ? token.ringColor : "transparent"}"></span> Outline`);
+      oc.addEventListener("click", () => ringMenu([token], oc.getBoundingClientRect().left, oc.getBoundingClientRect().bottom));
+      row.appendChild(oc);
     }
     if (ctx.isDm) {
       const sz = h("button", { class: "btn sm", title: "Token size" }, `Size: ${SIZES.find(s => s.id === sizeIdForSquares(token.w || 1))?.label || `${token.w}×${token.h}`}`);
@@ -1246,5 +1319,5 @@ export function createCreatureTools(ctx) {
     return row;
   }
 
-  return { stateOf, canEdit, controls, displayName, publicName, editIdentity, syncCombatName, render, reconcile, processTurn, startGrapple, releaseGrapple, moveGrappled, chooseGrappler, addToInitiative, toggleCondition, toggleEffect, damage, heal, grappledBy, followOffset, footprint, canMoveHeld, moveBlockedWhy };
+  return { stateOf, canEdit, controls, displayName, publicName, editIdentity, syncCombatName, render, reconcile, processTurn, startGrapple, releaseGrapple, moveGrappled, chooseGrappler, chooseTarget, runs, ringMenu, addToInitiative, toggleCondition, toggleEffect, damage, heal, grappledBy, followOffset, footprint, canMoveHeld, moveBlockedWhy };
 }

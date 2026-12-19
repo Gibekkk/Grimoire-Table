@@ -2,7 +2,7 @@
 // bundled data so character creation, sheets, the compendium and the VTT use them as-is.
 import { h, escapeHtml, toast } from "./util.js";
 import { compressImageToBase64, IMAGE_PRESETS } from "./image-utils.js";
-import { KINDS, saveHomebrew } from "./homebrew.js";
+import { KINDS, saveHomebrew, visibilityOf } from "./homebrew.js";
 
 const ABILITIES = ["str", "dex", "con", "int", "wis", "cha"];
 const DAMAGE = ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing", "poison", "psychic", "radiant", "slashing", "thunder"];
@@ -162,6 +162,25 @@ function finish(kind, v, ruleset) {
   return {};
 }
 
+// Fields the form doesn't edit but a copied entry (an official one, say) relies on:
+// species choices and extra HP, feat benefits, starting gear, monster art and treasure.
+// They're carried over unless the form produced something of its own.
+const NOT_DATA = new Set(["id", "name", "source", "homebrew", "index"]);
+const CARRY = { species: ["choices"], feat: ["grants"], monster: ["token", "treasure", "legendaryUses"], item: ["themes", "attackBonus", "variable"], background: ["toolChoice"] };
+function withCarried(kind, out, orig, fields) {
+  if (!orig) return out;
+  const formKeys = new Set(fields.map(f => f.key));
+  // Anything the form owns stays as the form left it (a cleared field is meant to be gone)
+  Object.entries(orig).forEach(([k, x]) => { if (!NOT_DATA.has(k) && !formKeys.has(k) && !(k in out) && x !== undefined) out[k] = x; });
+  (CARRY[kind] || []).forEach(k => {
+    const x = orig[k];
+    if (x != null && !(Array.isArray(x) && !x.length) && !(typeof x === "object" && !Array.isArray(x) && !Object.keys(x).length)) out[k] = x;
+  });
+  if (kind === "monster" && !out.legendaryActions) delete out.legendaryUses;
+  if (kind === "background" && orig.equipment?.items?.length) out.equipment = { ...out.equipment, items: orig.equipment.items };
+  return out;
+}
+
 // Initial form values from a saved entry (the reverse of finish where it matters)
 function startValues(kind, data, fields) {
   const v = {};
@@ -170,6 +189,7 @@ function startValues(kind, data, fields) {
     let x = data[f.key];
     if (kind === "background" && f.key === "gold") x = data.equipment?.gold;
     if (kind === "spell" && f.key === "level" && x != null) x = String(x);
+    if (typeof x === "boolean" && f.type !== "bools") x = null; // e.g. official spells' material: true
     if (x === undefined || x === null) x = f.def ?? (f.type === "multi" || f.type === "entries" ? [] : f.type === "abilities" ? { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 } : "");
     v[f.key] = Array.isArray(x) ? x.map(e => (e && typeof e === "object") ? { ...e } : e) : (x && typeof x === "object") ? { ...x } : x;
   });
@@ -184,12 +204,13 @@ export function openHomebrewEditor({ user, doc, ruleset, campaigns = [] }) {
   const values = startValues(kind, doc.data || {}, fields);
   let name = doc.name || "";
   let enabled = doc.enabled !== false;
+  let visibility = visibilityOf(doc);
   let shareTo = new Set(doc.campaignIds || []);
   return new Promise(resolve => {
     const overlay = h("div", { class: "modal-overlay" });
     const box = h("div", { class: "modal-box homebrew-editor", role: "dialog", "aria-label": `${doc.id ? "Edit" : "New"} homebrew ${KINDS[kind].label}` });
     const head = h("div", { class: "hb-ed-head" });
-    head.appendChild(h("h3", {}, `${doc.id ? "Edit" : "New"} ${escapeHtml(KINDS[kind].label)}`));
+    head.appendChild(h("h3", {}, `${doc.id ? "Edit" : "New"} ${escapeHtml(KINDS[kind].label)}${doc.basedOn && !doc.id ? ` <span class="meta">based on ${escapeHtml(doc.basedOn)}</span>` : ""}`));
     const closeBtn = h("button", { class: "icon-btn", type: "button", title: "Close" }, "✕");
     head.appendChild(closeBtn);
     const body = h("div", { class: "hb-ed-body" });
@@ -228,7 +249,9 @@ export function openHomebrewEditor({ user, doc, ruleset, campaigns = [] }) {
         row.appendChild(t);
       } else if (f.type === "select") {
         const s = h("select", {});
-        f.options.forEach(([val, lbl]) => s.appendChild(h("option", { value: val, selected: String(values[f.key]) === String(val) ? "selected" : null }, escapeHtml(lbl))));
+        // A copied value the list doesn't have (an official "Medium or Small") stays pickable
+        const opts = values[f.key] !== "" && values[f.key] != null && !f.options.some(([val]) => String(val) === String(values[f.key])) ? [[values[f.key], String(values[f.key])], ...f.options] : f.options;
+        opts.forEach(([val, lbl]) => s.appendChild(h("option", { value: val, selected: String(values[f.key]) === String(val) ? "selected" : null }, escapeHtml(lbl))));
         if (values[f.key] === "" || values[f.key] == null) values[f.key] = s.value;
         s.addEventListener("change", () => set(s.value));
         row.appendChild(s);
@@ -328,15 +351,37 @@ export function openHomebrewEditor({ user, doc, ruleset, campaigns = [] }) {
     en.appendChild(enBox);
     en.appendChild(document.createTextNode(" Available to use (untick to hide it; anything already using it keeps working)"));
     share.appendChild(en);
-    share.appendChild(h("div", { class: "hb-share-title" }, "Share with a campaign (everyone in it can use it)"));
-    if (!campaigns.length) share.appendChild(h("div", { class: "meta" }, "You aren't in any campaigns yet. It stays in your own library."));
+    share.appendChild(h("div", { class: "hb-share-title" }, "Who can see it"));
+    const visRow = h("div", { class: "hb-vis", role: "radiogroup", "aria-label": "Who can see it" });
+    const VIS = [
+      ["private", "Private", "Only you. Characters that already use it keep their copy."],
+      ["campaign", "Campaign", "Everyone in the campaigns you tick can use it."],
+      ["public", "Public", "Anyone can find it on their Homebrew page and copy it. Tick campaigns to use it there too."]
+    ];
+    const visHelp = h("div", { class: "meta hb-vis-help" });
+    const campBox = h("div", { class: "hb-vis-camps" });
+    const drawVis = () => {
+      visRow.querySelectorAll("button").forEach(b => { const on = b.dataset.v === visibility; b.classList.toggle("primary", on); b.classList.toggle("ghost", !on); b.setAttribute("aria-checked", String(on)); });
+      visHelp.textContent = VIS.find(v => v[0] === visibility)[2];
+      campBox.hidden = visibility === "private";
+    };
+    VIS.forEach(([v, label]) => {
+      const b = h("button", { type: "button", class: "btn sm ghost", role: "radio", "data-v": v }, label);
+      b.addEventListener("click", () => { visibility = v; drawVis(); });
+      visRow.appendChild(b);
+    });
+    share.appendChild(visRow);
+    share.appendChild(visHelp);
+    if (!campaigns.length) campBox.appendChild(h("div", { class: "meta" }, "You aren't in any campaigns yet."));
     campaigns.forEach(c => {
       const l = h("label", { class: "hb-check" });
       const cb = h("input", { type: "checkbox", checked: shareTo.has(c.id) ? "checked" : null });
       cb.addEventListener("change", () => { cb.checked ? shareTo.add(c.id) : shareTo.delete(c.id); });
       l.appendChild(cb); l.appendChild(document.createTextNode(` ${c.name}`));
-      share.appendChild(l);
+      campBox.appendChild(l);
     });
+    share.appendChild(campBox);
+    drawVis();
     body.appendChild(share);
 
     const cancel = h("button", { type: "button", class: "btn ghost" }, "Cancel");
@@ -349,10 +394,14 @@ export function openHomebrewEditor({ user, doc, ruleset, campaigns = [] }) {
       if (kind === "monster" && !(values.actions || []).some(a => a.name?.trim())) { toast("Give the monster at least one action", "error"); return; }
       const strip = (list) => (list || []).filter(e => e.name?.trim() || e.description?.trim()).map(e => ({ ...e, name: (e.name || "").trim(), description: (e.description || "").trim() }));
       fields.filter(f => f.type === "entries").forEach(f => { values[f.key] = strip(values[f.key]); });
+      if (visibility === "campaign" && !shareTo.size) { toast("Tick a campaign to share it with, or make it Private", "error"); return; }
       save.disabled = true;
       try {
-        const id = await saveHomebrew(user, { id: doc.id, kind, name, data: finish(kind, values, ruleset), enabled, campaignIds: [...shareTo] }, doc.id ? doc : null);
-        toast(`${name.trim()} saved${shareTo.size ? ` and shared with ${shareTo.size} campaign${shareTo.size > 1 ? "s" : ""}` : ""}`);
+        const camps = visibility === "private" ? [] : [...shareTo];
+        const data = withCarried(kind, finish(kind, values, ruleset), doc.data, fields);
+        const id = await saveHomebrew(user, { id: doc.id, kind, name, data, enabled, visibility, campaignIds: camps }, doc.id ? doc : null);
+        const where = [visibility === "public" ? "public" : "", camps.length ? `shared with ${camps.length} campaign${camps.length > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
+        toast(`${name.trim()} saved${where ? ` (${where})` : ""}`);
         done(id);
       } catch (e) {
         console.error(e);

@@ -133,14 +133,25 @@ function clean(v) {
   return v === undefined ? undefined : v;
 }
 
+// Who can see an entry: "private" (only its creator), "campaign" (the campaigns it's
+// shared with) or "public" (anyone; it can be shared with campaigns as well).
+// Entries saved before this setting existed go by their campaigns.
+export const VISIBILITY = { private: "Private", campaign: "Campaign", public: "Public" };
+export function visibilityOf(doc) {
+  if (VISIBILITY[doc?.visibility]) return doc.visibility;
+  return doc?.campaignIds?.length ? "campaign" : "private";
+}
+
 // Create or update a library entry and keep its campaign copies in step.
-// doc: { id?, kind, name, data, enabled, campaignIds }; prev: the doc before this save.
+// doc: { id?, kind, name, data, enabled, visibility, campaignIds }; prev: the doc before this save.
 export async function saveHomebrew(user, doc, prev = null) {
   const now = Date.now();
+  const visibility = visibilityOf(doc);
   const body = clean({
     ownerUid: user.uid, ownerName: user.displayName || "Someone",
     kind: doc.kind, name: (doc.name || "").trim() || "Untitled", data: doc.data || {},
-    enabled: doc.enabled !== false, campaignIds: [...new Set(doc.campaignIds || [])],
+    enabled: doc.enabled !== false, visibility,
+    campaignIds: visibility === "private" ? [] : [...new Set(doc.campaignIds || [])],
     createdAt: prev?.createdAt || now, updatedAt: now
   });
   let id = doc.id;
@@ -165,7 +176,8 @@ export async function ensureSharedWith(user, entry, campaignId) {
   if (!entry?.homebrew || !campaignId || entry.homebrew.ownerUid !== user?.uid) return false;
   const doc = (await db.homebrew.listMine(user.uid)).find(d => d.id === entry.homebrew.docId);
   if (!doc || (doc.campaignIds || []).includes(campaignId)) return false;
-  await saveHomebrew(user, { ...doc, campaignIds: [...(doc.campaignIds || []), campaignId] }, doc);
+  const visibility = visibilityOf(doc) === "public" ? "public" : "campaign";
+  await saveHomebrew(user, { ...doc, visibility, campaignIds: [...(doc.campaignIds || []), campaignId] }, doc);
   return true;
 }
 

@@ -22,7 +22,7 @@ const near = (a, b) => Math.abs(a - b) < EPS;
 
 // Whole-square tokens stay on whole squares; anything else keeps the drop grid of quarter squares
 function snap(v, whole) {
-  return Math.max(0, whole ? Math.round(v) : Math.round(v * 4) / 4);
+  return whole ? Math.round(v) : Math.round(v * 4) / 4;
 }
 
 // One editing session. Every position is worked out from where it was when the session

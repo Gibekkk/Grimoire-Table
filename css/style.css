@@ -996,3 +996,19 @@ details.upcoming > summary { cursor: pointer; font-family: var(--font-display); 
   .hb-ed-grid { grid-template-columns: 1fr; }
   .hb-abilities { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* Homebrew: copy an official entry, visibility */
+.hb-pick { width: min(560px, 94vw); max-height: 86vh; display: flex; flex-direction: column; gap: 10px; }
+.hb-pick-list { overflow-y: auto; display: flex; flex-direction: column; gap: 2px; min-height: 120px; }
+.hb-pick-row { text-align: left; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 7px 10px; color: inherit; cursor: pointer; display: flex; gap: 8px; align-items: baseline; }
+.hb-pick-row:hover, .hb-pick-row:focus-visible { background: rgba(198,154,62,0.12); border-color: rgba(198,154,62,0.35); }
+.hb-vis { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0; }
+.hb-vis-help { margin-bottom: 6px; font-size: 0.85rem; color: var(--text-dim); }
+.hb-vis-camps { display: flex; flex-direction: column; gap: 4px; }
+.hb-vis-badge { font-size: 0.72em; }
+.hb-vis-public { background: rgba(63,143,128,0.25); }
+.hb-vis-campaign { background: rgba(61,127,217,0.25); }
+.hb-copy-official { margin-top: 8px; }
+
+/* Token outline colour swatches */
+.ring-dot { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 50%; border: 1px solid rgba(255,255,255,0.5); vertical-align: -0.08em; }

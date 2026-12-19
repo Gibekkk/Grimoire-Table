@@ -135,7 +135,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     onGrappledMoved: (token, dx, dy) => tools.moveGrappled(token, dx, dy),
     moveBlockedWhy: (token, x, y) => tools.moveBlockedWhy(token, x, y),
     onMoveRefused: (why) => toast(why, "error"),
-    onTokenContextMenu: (token, sx, sy, here) => isDm && showTokenContextMenu(token, sx, sy, here),
+    onTokenContextMenu: (token, sx, sy, here) => isDm ? showTokenContextMenu(token, sx, sy, here) : showPlayerTokenMenu(token, sx, sy),
     isDm: isDm,
     currentUid: user.uid,
     onFogChanged: (dataUrl) => handleFogChanged(dataUrl),
@@ -154,7 +154,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     decorate: (t, list) => decorate(t, list),
     canMove: () => true,
     onTokenMoved: (mapId, _canvas, t, x, y) => db.tokens.update(campaignId, mapId, t.id, t.z ? { x, y, z: t.z } : { x, y }),
-    onTokenMenu: (mapId, t, sx, sy) => showWindowTokenMenu(mapId, t, sx, sy),
+    onTokenMenu: (mapId, t, sx, sy, list) => showWindowTokenMenu(mapId, t, sx, sy, list),
     onMakeMain: (mapId) => loadMap(mapId),
     onIsMain: () => toast(allMaps.length > 1 ? "That's the main map already: open a different map in a window" : "Make a second map in Map Workshop to open it in a window beside this one", "error"),
     onTooMany: (n) => toast(`Up to ${n} map windows at once: close one first`, "error")
@@ -163,17 +163,15 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   let windowsRestored = false;
 
   // A token in a map window: show/hide it, or bring it over to the main map
-  function showWindowTokenMenu(mapId, t, sx, sy) {
+  function showWindowTokenMenu(mapId, t, sx, sy, mapTokens = [t]) {
     const items = [{ header: t.name || "Token" }];
     items.push({ label: t.hidden ? "\u{1F441} Show to players" : "\u{1F576} Hide from players", action: () => db.tokens.update(campaignId, mapId, t.id, { hidden: !t.hidden }) });
     if (currentMap && currentMap.id !== mapId) {
       items.push({ label: `Move to ${currentMap.name || "the main map"}`, action: async () => {
-        const { id, createdAt, grappledBy, grappleOffset, grappleOffsets, ...rest } = t;
         const vc = canvas.screenToWorld(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2); // the middle of the main view
         const g = currentMap.gridPx || 70;
-        await db.tokens.add(campaignId, currentMap.id, { ...rest, x: Math.max(0, Math.floor(vc.x / g)), y: Math.max(0, Math.floor(vc.y / g)) });
-        await db.tokens.remove(campaignId, mapId, t.id);
-        toast(`${t.name || "Token"} moved to ${currentMap.name || "the main map"}`);
+        const moved = await transferTokens(mapId, currentMap.id, [t], mapTokens, { x: Math.floor(vc.x / g), y: Math.floor(vc.y / g) });
+        toast(`${t.name || "Token"}${moved.length > 1 ? ` and ${moved.length - 1} it's grappling` : ""} moved to ${currentMap.name || "the main map"}`);
       } });
     }
     items.push({ label: "Make this the main map", action: () => loadMap(mapId) });
@@ -192,7 +190,8 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     if (st.exhaustion) conds.push({ label: "Ex", color: "#8a6d1f" });
     st.effects.forEach(e => { const def = effectDef(e); if (def) conds.push({ label: def.abbr, color: EFFECT_COLORS[def.tone] }); });
     const g = t.grappledBy ? list.find(o => o.id === t.grappledBy) : null;
-    const follow = g && st.conditions.includes("Grappled") ? { id: g.id, ...tools.followOffset(t, g) } : null;
+    // (grappleSync "add": a player grappled someone else's character; the condition lands from the DM's screen)
+    const follow = g && (st.conditions.includes("Grappled") || t.grappleSync === "add") ? { id: g.id, ...tools.followOffset(t, g) } : null;
     const { w, h: tall } = tools.footprint(t);
     const cur = combat?.active ? combat.combatants?.[combat.currentTurnIndex] : null;
     const showHp = isDm || t.kind === "pc" || controls(t);
@@ -293,7 +292,15 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   dimStrengthWrap.appendChild(dimStrength);
 
   let vttFullscreen = false;
-  // Tokens always snap to the grid (no free placement)
+  // Snap to grid: on unless this person turned it off (remembered in this browser)
+  try { canvas.setSnap(localStorage.getItem("gt_vtt_snap") !== "0"); } catch { /* noop */ }
+  const snapBtn = toolButton({ icon: "#", label: "Snap", title: "Snap tokens and shapes to the grid (N). Off, tokens can stand between squares." }, () => setSnap(!canvas.snap));
+  function setSnap(on) {
+    canvas.setSnap(on);
+    try { localStorage.setItem("gt_vtt_snap", on ? "1" : "0"); } catch { /* noop */ }
+    syncToolbar();
+    toast(on ? "Snap to grid on" : "Snap to grid off: tokens can stand between squares");
+  }
   const toolButtons = new Map();
 
   function toolButton({ icon, label, title }, onClick, extraClass = "") {
@@ -318,6 +325,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     }
     mapEditBtn.classList.toggle("active", !!mapEdit);
     initiativeBtn.classList.toggle("active", !!combatDrawer);
+    snapBtn.classList.toggle("active", canvas.snap);
     fsBtn.classList.toggle("active", vttFullscreen);
     fsBtn.querySelector(".lbl").textContent = vttFullscreen ? "Exit" : "Full";
   }
@@ -400,6 +408,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
 
     const group = (items) => { const g = h("div", { class: "vtt-tool-group" }); items.forEach(i => g.appendChild(i)); toolbar.appendChild(g); return g; };
     const toolsGroup = group(TOOLS.map(t => { const b = toolButton(t, () => setTool(t.id)); toolButtons.set(t.id, b); return b; }));
+    toolsGroup.appendChild(snapBtn);
     if (isDm) {
       const fogGroup = group(FOG_TOOLS.map(t => { const b = toolButton(t, () => setTool(t.id)); toolButtons.set(t.id, b); return b; }));
       fogGroup.appendChild(fogSliderWrap);
@@ -470,7 +479,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   function viewCenterSpot(w, h) {
     const c = canvas.screenToWorld(canvasHost.clientWidth / 2, canvasHost.clientHeight / 2);
     const g = canvas.worldToGrid(c.x, c.y);
-    return { x: Math.max(0, Math.round(g.x - w / 2)), y: Math.max(0, Math.round(g.y - h / 2)) };
+    return { x: Math.round(g.x - w / 2), y: Math.round(g.y - h / 2) };
   }
 
   // Token footprint for an NPC: its own stored size, else its catalog monster's size
@@ -683,20 +692,21 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     const camp = campaignDoc || await db.campaigns.get(campaignId);
     const pcOwners = new Set(list.filter(t => t.kind === "pc").map(t => charById.get(t.refId)?.ownerUid).filter(Boolean));
     const players = (camp?.memberUids || []).filter(uid => uid !== camp?.dmUid && !pcOwners.has(uid)).map(uid => [uid, camp.memberNames?.[uid] || "Player"]);
-    const ctlOf = (t) => t.kind === "pc" ? (charById.get(t.refId)?.sharedWith || []) : (t.controllers || []);
+    const ctlOf = (t) => t.kind === "pc" ? (charById.get(t.refId)?.sharedWith || []) : t.kind === "npc" ? [...new Set([...(t.controllers || []), ...(charById.get(t.refId)?.sharedWith || [])])] : (t.controllers || []);
     const current = [...new Set(list.flatMap(ctlOf))];
     const pcs = list.filter(t => t.kind === "pc");
     const r = await openDialog({
       title: list.length === 1 ? `Who controls ${list[0].name}?` : `Who controls these ${list.length} creatures?`,
       message: pcs.length
         ? `${pcs.length === 1 ? "Besides its owner, they" : "Besides their owners, they"} can move ${pcs.length === 1 ? "this character" : "these characters"} on any map and use the whole character sheet: HP, conditions, rolls, spells and inventory.`
-        : list.some(t => t.kind === "npc") ? "Players can move NPCs they control; their sheets stay yours." : "They can move it and run it from its panel: HP, conditions, effects and rolls.",
+        : list.some(t => t.kind === "npc") ? "They can move these NPCs, run them from their panels, grapple with them and use their whole sheets (HP, conditions, rolls, spells, inventory). The NPCs stay yours." : "They can move it and run it from its panel: HP, conditions, effects, rolls and grapples.",
       okLabel: "Save",
       fields: [{ name: "uids", type: "checks", value: current, options: players, empty: pcs.length ? "No other players have joined this campaign yet." : "No players have joined this campaign yet." }]
     });
     if (!r) return;
     await Promise.all(list.map(t => db.tokens.update(campaignId, currentMap.id, t.id, { controllers: r.uids })));
-    const charIds = [...new Set(pcs.map(t => t.refId))];
+    // PCs and NPCs are shared through their character, so their sheets open for those players
+    const charIds = [...new Set(list.filter(t => t.kind === "pc" || t.kind === "npc").map(t => t.refId).filter(Boolean))];
     await Promise.all(charIds.map(id => db.characters.update(id, { sharedWith: r.uids })));
     const names = r.uids.map(uid => camp.memberNames?.[uid] || "a player");
     toast(names.length ? `${list.length === 1 ? list[0].name : `${list.length} creatures`}: controlled by ${names.join(", ")}` : "Back under your control only");
@@ -735,20 +745,46 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     });
     if (!r?.map) return;
     const target = others.find(m => m.id === r.map);
-    const fromId = currentMap.id;
-    const minX = Math.min(...list.map(t => t.x)), minY = Math.min(...list.map(t => t.y));
-    const ids = new Set(list.map(t => t.id));
-    if (ids.has(openTokenId)) closePopup();
+    if (list.some(t => t.id === openTokenId)) closePopup();
     canvas.setSelection([]);
-    await Promise.all(list.map(async (t) => {
-      // A grapple doesn't survive the trip unless both go together
-      const keepGrapple = t.grappledBy && ids.has(t.grappledBy);
-      const { _st, ...clean } = t;
-      await db.tokens.moveToMap(campaignId, fromId, target.id, keepGrapple ? clean : { ...clean, grappledBy: null, grappleOffset: null }, { x: 2 + (t.x - minX), y: 2 + (t.y - minY) });
-      if (t.kind === "pc") await db.characters.update(t.refId, { currentMapId: target.id });
-    }));
-    toast(`Moved ${list.length === 1 ? list[0].name : `${list.length} tokens`} to ${target.name}`);
+    const moved = await transferTokens(currentMap.id, target.id, list, tokens, { x: 2, y: 2 });
+    const extra = moved.length - list.length;
+    toast(`Moved ${list.length === 1 ? list[0].name : `${list.length} tokens`}${extra > 0 ? ` (and ${extra} they're grappling)` : ""} to ${target.name}`);
     if (r.go.includes("go")) loadMap(target.id);
+  }
+
+  // Moves tokens to another map in formation, keeping their ids so grapples between them
+  // hold there. A grappler drags what it holds along; a creature that goes without its
+  // grappler is let go. Resolves to every token that moved.
+  async function transferTokens(fromId, toId, list, all, spawn) {
+    const ids = new Set(list.map(t => t.id));
+    const moving = [...list];
+    for (let grew = true; grew;) {
+      grew = false;
+      all.forEach(t => { if (t.grappledBy && ids.has(t.grappledBy) && !ids.has(t.id)) { ids.add(t.id); moving.push(t); grew = true; } });
+    }
+    const minX = Math.min(...moving.map(t => t.x)), minY = Math.min(...moving.map(t => t.y));
+    const held = (t) => t.grappledBy && ids.has(t.grappledBy);
+    const send = async (t) => {
+      const { _st, ...clean } = t;
+      const offsets = Object.fromEntries(Object.entries(t.grappleOffsets || {}).filter(([id]) => ids.has(id)));
+      const data = held(t) ? { ...clean, grappleOffsets: offsets } : { ...clean, grappledBy: null, grappleOffset: null, grappleOffsets: offsets };
+      // Going without its grappler ends the grapple (and the Grappled condition)
+      if (t.grappledBy && !held(t) && tools.stateOf(t)?.conditions.includes("Grappled")) {
+        const conds = tools.stateOf(t).conditions.filter(c => c !== "Grappled");
+        if (t.kind === "monster") data.stats = { ...(t.stats || {}), conditions: conds };
+        else if (t.refId) await db.characters.update(t.refId, { conditions: conds }).catch(() => {});
+      }
+      await db.tokens.moveToMap(campaignId, fromId, toId, data, { x: spawn.x + (t.x - minX), y: spawn.y + (t.y - minY) });
+      if (t.kind === "pc" && t.refId) await db.characters.update(t.refId, { currentMapId: toId });
+    };
+    // Grapplers land first, so the held never arrive without them
+    await Promise.all(moving.filter(t => !held(t)).map(send));
+    await Promise.all(moving.filter(held).map(send));
+    // Those left behind forget moves queued for creatures that went
+    await Promise.all(all.filter(t => !ids.has(t.id) && Object.keys(t.grappleOffsets || {}).some(id => ids.has(id))).map(t =>
+      db.tokens.update(campaignId, fromId, t.id, { grappleOffsets: Object.fromEntries(Object.entries(t.grappleOffsets).filter(([id]) => !ids.has(id))) }).catch(() => {})));
+    return moving;
   }
 
   // Stacking: front/back put a token above or below everything else of its kind
@@ -783,11 +819,44 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     }
     items.push({ label: raw.hidden ? "\u{1F441} Show to players" : "\u{1F576} Hide from players", action: () => toggleHidden(raw) });
     items.push({ label: "Size…", action: () => setTimeout(() => sizeMenu(raw, sx, sy), 0) });
+    if (raw.kind !== "component") items.push({ label: "Outline colour…", action: () => setTimeout(() => tools.ringMenu([raw], sx, sy), 0) });
     items.push({ label: "Bring to front", action: () => restack([raw], 1) });
     items.push({ label: "Send to back", action: () => restack([raw], -1) });
     if (allMaps.length > 1) items.push({ label: "Move to another map\u2026", action: () => moveTokensToMap([raw]) });
     items.push("---");
     items.push({ label: "Remove from Map", danger: true, action: () => removeToken(raw) });
+    showContextMenu(sx, sy, items);
+  }
+
+  // NPC tokens handed to players before NPC sheets were shared too: share the sheet
+  // with the token's controllers (once per NPC per session)
+  const npcShareChecked = new Set();
+  function shareControlledNpcs() {
+    tokens.forEach(t => {
+      if (t.kind !== "npc" || !t.controllers?.length || npcShareChecked.has(t.refId)) return;
+      const c = charById.get(t.refId);
+      if (!c) return;
+      npcShareChecked.add(t.refId);
+      const missing = t.controllers.filter(uid => !(c.sharedWith || []).includes(uid));
+      if (missing.length) db.characters.update(c.id, { sharedWith: [...(c.sharedWith || []), ...missing] }).catch(() => {});
+    });
+  }
+
+  // A player's right-click on a creature they run (their PC, or one the DM gave them)
+  function showPlayerTokenMenu(token, sx, sy) {
+    const raw = tokens.find(t => t.id === token.id) || token;
+    if (raw.kind === "component" || !tools.runs(raw)) return;
+    const name = tools.displayName(raw);
+    const items = [{ header: name }, { label: "Creature panel…", action: () => showTokenPopup(raw) }];
+    if (raw.kind !== "monster" && tools.canEdit(raw)) {
+      if (playableCharacters().some(c => c.id === raw.refId)) items.push({ label: "Show sheet in the side panel", action: () => { dockedCharId = raw.refId; sheetCharId = null; buildSidebar(); } });
+      items.push({ label: "Open Character Sheet", action: () => navigate(`/character/${raw.refId}`) });
+    }
+    items.push("---");
+    items.push({ label: "Grapple a creature…", action: () => setTimeout(() => tools.chooseTarget(raw, sx, sy), 0) });
+    if (raw.grappledBy) items.push({ label: "Escape / release grapple", action: () => tools.releaseGrapple(raw) });
+    tokens.filter(t => t.grappledBy === raw.id).forEach(t => items.push({ label: `Let go of ${tools.displayName(t)}`, action: () => tools.releaseGrapple(t) }));
+    items.push({ label: "Outline colour…", action: () => setTimeout(() => tools.ringMenu([raw], sx, sy), 0) });
     showContextMenu(sx, sy, items);
   }
 
@@ -866,6 +935,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     } });
     const npcsAndMobs = creatures.filter(t => t.kind !== "pc");
     if (npcsAndMobs.length) items.push({ label: "What players see\u2026", action: () => setRevealFor(npcsAndMobs) });
+    if (creatures.length) items.push({ label: "Outline colour\u2026", action: () => setTimeout(() => tools.ringMenu(creatures, sx, sy), 0) });
     items.push({ label: "Bring to front", action: () => restack(list, 1) });
     items.push({ label: "Send to back", action: () => restack(list, -1) });
     if (allMaps.length > 1) items.push({ label: `Move ${list.length} to another map\u2026`, action: () => moveTokensToMap(list) });
@@ -1005,6 +1075,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     const tool = [...TOOLS, ...(isDm ? FOG_TOOLS : [])].find(t => t.key === k);
     if (tool) { setTool(tool.id); e.preventDefault(); return; }
     if (k === "f") { toggleVttFullscreen(); e.preventDefault(); }
+    else if (k === "n") { setSnap(!canvas.snap); e.preventDefault(); }
     else if (k === "i") { toggleCombatDrawer(); e.preventDefault(); }
     else if (k === "+" || k === "=") canvas.zoomBy(1.15);
     else if (k === "-") canvas.zoomBy(0.85);
@@ -1017,8 +1088,11 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
   let sheetCharId = null;
   // Characters this player can play: their own and any the DM shared with them
   let dockedCharId = null, playableKey = "";
+  // Characters this player can run from the side panel: their own, PCs shared with them,
+  // and NPCs the DM handed them
   function playableCharacters() {
-    return party.filter(c => c.ownerUid === user.uid || (c.sharedWith || []).includes(user.uid))
+    const npcShared = npcs.filter(c => (c.sharedWith || []).includes(user.uid));
+    return [...party.filter(c => c.ownerUid === user.uid || (c.sharedWith || []).includes(user.uid)), ...npcShared]
       .sort((a, b) => (b.ownerUid === user.uid) - (a.ownerUid === user.uid));
   }
 
@@ -1083,12 +1157,12 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
         <p><b>Click</b> a creature: HP, conditions, defenses, rolls, loot.</p>
         <p><b>Right-click</b> a token: hide, size, grapple, initiative.</p>
         <p><b>Select</b>: drag on empty map for a box; hold Shift to select without moving anything (Shift+drag adds another box, Shift+click adds or removes a token); drag any selected token to move them all. Clicking a spot with several tokens asks which one you mean; then dragging there moves that one.</p>
-        <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
+        <p><b>Keys</b>: V select, R ruler, S/C/T AoE, G fog, D dim, E reveal, X reveal dim, N snap, I initiative, [ ] rotate AoE, Del remove, F fullscreen, 0 fit.</p>`));
     } else {
       // Their own character, plus any the DM shared with them (switch between them here)
       const playable = playableCharacters();
       const shown = playable.find(c => c.id === dockedCharId) || myCharacter || playable[0] || null;
-      sidebar.appendChild(h("h3", {}, shown && shown.ownerUid !== user.uid ? "Shared Character" : "Your Character"));
+      sidebar.appendChild(h("h3", {}, shown?.isNpc ? "Shared NPC" : shown && shown.ownerUid !== user.uid ? "Shared Character" : "Your Character"));
       if (!shown) { sidebar.appendChild(h("p", {}, "You don't have a character in this campaign yet.")); return; }
       if (playable.length > 1) {
         const pick = h("select", { class: "vtt-sheet-pick", "aria-label": "Character to show" });
@@ -1177,7 +1251,7 @@ export async function mountVttPanel(container, { campaignId, user, isDm, getAdvM
     unsubDim = db.dimMask.subscribe(campaignId, mapId, (doc) => canvas.setDimMask(doc?.dataUrl || null));
     if (isDm) unsubStages = db.mapStages.subscribe(campaignId, mapId, (list) => { mapStages = list; renderStageSel(); });
     tokensLoaded = false;
-    unsubTokens = db.tokens.subscribe(campaignId, mapId, (t) => { tokens = t; tokensLoaded = true; refreshTokens(); });
+    unsubTokens = db.tokens.subscribe(campaignId, mapId, (t) => { tokens = t; tokensLoaded = true; refreshTokens(); if (isDm) shareControlledNpcs(); });
     unsubShapes = db.shapes.subscribe(campaignId, mapId, (list) => { docShapes = list; refreshShapes(); });
     unsubFogs = db.maps.subscribe(campaignId, mapId, (m) => {
       if (!m) return;

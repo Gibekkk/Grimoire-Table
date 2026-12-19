@@ -11,7 +11,7 @@ const MAX_WINDOWS = 4;
 const MIN_W = 260, MIN_H = 180;
 
 // deps: { host, campaignId, uid, mapName(id), mainMapId(), decorate(t, tokens), canMove(t),
-//         onTokenMoved(mapId, canvas, token, x, y, followers), onTokenMenu(mapId, token, sx, sy),
+//         onTokenMoved(mapId, canvas, token, x, y, followers), onTokenMenu(mapId, token, sx, sy, mapTokens),
 //         onMakeMain(mapId), onTooMany() }
 export function createMapWindows(deps) {
   const { host, campaignId } = deps;
@@ -95,7 +95,7 @@ export function createMapWindows(deps) {
       // Grapples are run from the main map, where their follow rules live
       canMoveToken: (t) => deps.canMove(t) && !t.grappledBy && !Object.keys(t.grappleOffsets || {}).length,
       onTokenMoved: (t, x, y, followers) => deps.onTokenMoved(mapId, w.canvas, t, x, y, followers),
-      onTokenContextMenu: (t, sx, sy) => deps.onTokenMenu(mapId, w.tokens.find(x => x.id === t.id) || t, sx, sy),
+      onTokenContextMenu: (t, sx, sy) => deps.onTokenMenu(mapId, w.tokens.find(x => x.id === t.id) || t, sx, sy, w.tokens),
       isDm: true, currentUid: deps.uid
     });
     w.canvas.setViewKey(`win:${campaignId}:${mapId}`);

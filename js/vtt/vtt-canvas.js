@@ -16,8 +16,9 @@
 // action instead (token menu, remove shape, reset ruler). In Select, dragging on
 // empty map draws a selection box; with Shift held nothing moves: Shift+drag boxes more
 // tokens into the selection (even starting on one) and Shift+click toggles one; dragging
-// any selected token moves the whole selection. Tokens always snap to whole squares
-// (half squares for Tiny); shapes snap too unless Alt is held. A selected square or cone
+// any selected token moves the whole selection. With Snap on (the default) tokens
+// snap to whole squares (half squares for Tiny) and shapes snap unless Alt is held.
+// Tokens can be moved off the map (negative squares). A selected square or cone
 // shows a round handle to rotate it.
 //
 // Stacking: tokens are drawn by layer (scenery under creatures; Bring to front / Send
@@ -123,7 +124,7 @@ export class VttCanvas {
     this.selectedShape = null;
     this.selectedIds = new Set();  // selected token ids (multi-select)
     this.marquee = null;           // { a, b } world points of the selection box being drawn
-    this.snap = true;              // tokens (and new shapes) snap to the grid; Alt places freely
+    this.snap = true;              // tokens (and new shapes) snap to the grid; shapes: Alt places freely
 
     // --- Fog of war (single bitmap mask) ---
     this.fogBrushSize = 3; // brush diameter in grid squares
@@ -282,15 +283,16 @@ export class VttCanvas {
     this._drawOrder = [...this.tokens].sort((a, b) => layer(a) - layer(b) || area(b) - area(a) || (a.z || 0) - (b.z || 0));
   }
 
-  setSnap() { this.snap = true; } // always on (kept so older callers don't break)
+  setSnap(on) { this.snap = !!on; this._markDirty?.(); }
   setSelection(ids) { this.selectedIds = new Set(ids); this._markDirty(); this.opts.onSelectionChanged?.([...this.selectedIds]); }
   get selectedTokens() { return this.tokens.filter(t => this.selectedIds.has(t.id)); }
 
-  // Grid position for a token: always whole squares (half squares for Tiny). There's no
-  // free placement: a token between squares is ambiguous for reach, cover and AoE.
+  // Grid position for a token: whole squares (half squares for Tiny) while snapping,
+  // else quarter squares. Positions can go below 0: tokens may stand off the map.
   _snapPos(t, x, y) {
+    if (!this.snap) return { x: Math.round(x * 4) / 4, y: Math.round(y * 4) / 4 };
     const step = (t.w || 1) < 1 ? 0.5 : 1;
-    return { x: Math.max(0, Math.round(x / step) * step), y: Math.max(0, Math.round(y / step) * step) };
+    return { x: Math.round(x / step) * step, y: Math.round(y / step) * step };
   }
   // Shapes snap their anchor to grid intersections
   _snapGrid(v, free) { return this.snap && !free ? Math.round(v) : v; }
@@ -1189,13 +1191,15 @@ export class VttCanvas {
   _tokenSprite(t, diameterPx) {
     const bucket = Math.max(16, Math.min(1024, Math.pow(2, Math.ceil(Math.log2(diameterPx)))));
     const img = this._getImage(t.imageBase64);
-    const key = `${t.kind}|${img ? imageKey(t.imageBase64) : "letter:" + (t.name || "?")[0]}|${bucket}`;
+    // A chosen outline colour (ally / enemy / neutral) gets a thicker ring so it reads at a glance
+    const ringColor = /^#[0-9a-f]{6}$/i.test(t.ringColor || "") ? t.ringColor : null;
+    const key = `${t.kind}|${ringColor || ""}|${img ? imageKey(t.imageBase64) : "letter:" + (t.name || "?")[0]}|${bucket}`;
     let sprite = spriteCache.get(key);
     if (sprite) return sprite;
     const c = document.createElement("canvas");
     c.width = c.height = bucket;
     const g = c.getContext("2d");
-    const r = bucket / 2, ring = Math.max(2, bucket / 28);
+    const r = bucket / 2, ring = Math.max(ringColor ? 3 : 2, bucket / (ringColor ? 16 : 28));
     g.save();
     g.beginPath(); g.arc(r, r, r - ring / 2, 0, Math.PI * 2); g.closePath(); g.clip();
     if (img && img.naturalWidth <= 64 && img.naturalHeight <= 64) {
@@ -1217,7 +1221,7 @@ export class VttCanvas {
       g.fillText((t.name || "?")[0].toUpperCase(), r, r + bucket * 0.03);
     }
     g.restore();
-    g.strokeStyle = t.kind === "monster" ? "#e07a3a" : t.kind === "npc" ? "#c24b4b" : "#c69a3e";
+    g.strokeStyle = ringColor || (t.kind === "monster" ? "#e07a3a" : t.kind === "npc" ? "#c24b4b" : "#c69a3e");
     g.lineWidth = ring;
     g.beginPath(); g.arc(r, r, r - ring / 2, 0, Math.PI * 2); g.stroke();
     if (img || !t.imageBase64) {   // don't cache the placeholder while a portrait is still decoding
@@ -1313,26 +1317,29 @@ export class VttCanvas {
     // Players see nothing but fog until this map's fog has loaded
     const fogPending = !this._isDm && !this._fogReady;
 
-    // Background
-    if (this.bgImage) {
-      ctx.drawImage(this.bgImage, 0, 0, world.w, world.h);
-    }
-
-    // Grid — one batched path, only the visible lines
-    if (this.gridPx && !fogPending) {
+    // Grid lines across a world rectangle — one batched path, only the visible lines
+    const gridLines = (rx0, ry0, rx1, ry1, style) => {
       const gp = this.gridPx;
-      const gw = this.bgImage ? world.w : Math.max(world.w, view.x1);
-      const gh = this.bgImage ? world.h : Math.max(world.h, view.y1);
-      const xs = Math.max(0, Math.floor(view.x0 / gp) * gp), xe = Math.min(gw, view.x1);
-      const ys = Math.max(0, Math.floor(view.y0 / gp) * gp), ye = Math.min(gh, view.y1);
-      const y0 = Math.max(0, view.y0), y1 = Math.min(gh, view.y1);
-      const x0 = Math.max(0, view.x0), x1 = Math.min(gw, view.x1);
+      const x0 = Math.max(rx0, view.x0), x1 = Math.min(rx1, view.x1);
+      const y0 = Math.max(ry0, view.y0), y1 = Math.min(ry1, view.y1);
+      if (x1 <= x0 || y1 <= y0) return;
       ctx.beginPath();
-      for (let x = xs; x <= xe; x += gp) { ctx.moveTo(x, y0); ctx.lineTo(x, y1); }
-      for (let y = ys; y <= ye; y += gp) { ctx.moveTo(x0, y); ctx.lineTo(x1, y); }
-      ctx.strokeStyle = "rgba(198,154,62,0.4)";
+      for (let x = Math.ceil(x0 / gp) * gp; x <= x1; x += gp) { ctx.moveTo(x, y0); ctx.lineTo(x, y1); }
+      for (let y = Math.ceil(y0 / gp) * gp; y <= y1; y += gp) { ctx.moveTo(x0, y); ctx.lineTo(x1, y); }
+      ctx.strokeStyle = style;
       ctx.lineWidth = 1 / this.zoom;
       ctx.stroke();
+    };
+    const showGrid = this.gridPx && !fogPending;
+    // Off the map (tokens can stand there): a faint grid, then the picture over it
+    if (showGrid) gridLines(-Infinity, -Infinity, Infinity, Infinity, this.bgImage ? "rgba(198,154,62,0.16)" : "rgba(198,154,62,0.4)");
+    if (this.bgImage) {
+      ctx.drawImage(this.bgImage, 0, 0, world.w, world.h);
+      if (showGrid) gridLines(0, 0, world.w, world.h, "rgba(198,154,62,0.4)");
+      // Where the map ends
+      ctx.strokeStyle = "rgba(198,154,62,0.55)";
+      ctx.lineWidth = 2 / this.zoom;
+      ctx.strokeRect(0, 0, world.w, world.h);
     }
 
     // Dim light. Players: the picture blurred and darkened under tokens, a light shade over
@@ -1533,6 +1540,7 @@ export class VttCanvas {
         ctx.fillRect(-f.w / 2, -f.h / 2, f.w, f.h);
         ctx.strokeRect(-f.w / 2, -f.h / 2, f.w, f.h);
         ctx.restore();
+        this._originDot(f.cx, f.cy);
         // Size label below it, whichever way it faces
         const feetW = Math.round(shape.w * FEET_PER_GRID);
         const feetH = Math.round(shape.h * FEET_PER_GRID);
@@ -1545,6 +1553,7 @@ export class VttCanvas {
         ctx.strokeStyle = "#56b8a5";
         ctx.lineWidth = 2 / this.zoom;
         ctx.beginPath(); ctx.arc(pos.x, pos.y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        this._originDot(pos.x, pos.y);
         // Size label
         const feet = Math.round(shape.radius * FEET_PER_GRID);
         this._shapeLabel(`${feet} ft radius`, pos.x, pos.y + r + 16 / this.zoom);
@@ -1552,6 +1561,18 @@ export class VttCanvas {
         this._drawConeTriangle(this._shapeCone(shape), `${Math.round(shape.distance * FEET_PER_GRID)} ft`);
       }
     }
+  }
+
+  // The point an area spreads from: a dot at the middle of squares and circles
+  _originDot(x, y) {
+    const ctx = this.ctx;
+    const r = Math.max(3 / this.zoom, this.gridPx * 0.07);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#e8fff9";
+    ctx.fill();
+    ctx.strokeStyle = "#1f5f54";
+    ctx.lineWidth = 1.5 / this.zoom;
+    ctx.stroke();
   }
 
   _shapeLabel(text, x, y) {
@@ -1630,6 +1651,7 @@ export class VttCanvas {
       const w2 = Math.abs(endWorld.x - startWorld.x), h2 = Math.abs(endWorld.y - startWorld.y);
       ctx.fillStyle = "rgba(63,143,128,0.25)"; ctx.strokeStyle = "#56b8a5"; ctx.lineWidth = 2 / this.zoom;
       ctx.fillRect(x, y, w2, h2); ctx.strokeRect(x, y, w2, h2);
+      this._originDot(x + w2 / 2, y + h2 / 2);
       const feetW = Math.round((w2 / this.gridPx) * FEET_PER_GRID);
       const feetH = Math.round((h2 / this.gridPx) * FEET_PER_GRID);
       this._shapeLabel(`${feetW}×${feetH} ft`, x + w2 / 2, y + h2 + 16 / this.zoom);
@@ -1639,6 +1661,7 @@ export class VttCanvas {
       const r = diameter / 2;
       ctx.fillStyle = "rgba(63,143,128,0.25)"; ctx.strokeStyle = "#56b8a5"; ctx.lineWidth = 2 / this.zoom;
       ctx.beginPath(); ctx.arc(center.x, center.y, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      if (r > 0) this._originDot(center.x, center.y);
       const feet = Math.round((r / this.gridPx) * FEET_PER_GRID);
       this._shapeLabel(`${feet} ft radius`, center.x, center.y + r + 16 / this.zoom);
     } else if (kind === "cone") {

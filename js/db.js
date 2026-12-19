@@ -546,10 +546,16 @@ const localDb = {
       const key = `${campaignId}:${mapId}`;
       return subscribeTable("tokens", () => cb(readTable("tokens")[key] || []));
     },
+    // Keeps the token's id, so grapples and other links to it survive the trip
     async moveToMap(campaignId, fromMapId, toMapId, token, spawn) {
-      await this.remove(campaignId, fromMapId, token.id);
       const { id, createdAt, ...rest } = token;
-      return this.add(campaignId, toMapId, { ...rest, x: spawn?.x ?? 2, y: spawn?.y ?? 2 });
+      const tokens = readTable("tokens");
+      const from = `${campaignId}:${fromMapId}`, to = `${campaignId}:${toMapId}`;
+      tokens[from] = (tokens[from] || []).filter(t => t.id !== id);
+      tokens[to] = (tokens[to] || []).filter(t => t.id !== id);
+      tokens[to].push({ id, createdAt: Date.now(), ...rest, x: spawn?.x ?? 2, y: spawn?.y ?? 2 });
+      writeTable("tokens", tokens);
+      return id;
     }
   },
 
@@ -671,6 +677,10 @@ const localDb = {
     },
     subscribeMine(uidVal, cb) {
       return subscribeTable("homebrew", () => cb(Object.values(readTable("homebrew")).filter(d => d.ownerUid === uidVal)));
+    },
+    // Everyone's public entries (anyone signed in can read them)
+    subscribePublic(cb) {
+      return subscribeTable("homebrew", () => cb(Object.values(readTable("homebrew")).filter(d => d.visibility === "public")));
     },
     async setCampaignCopy(campaignId, id, data) {
       const all = readTable("campaignHomebrew");
@@ -1213,10 +1223,13 @@ const firestoreDb = {
       });
       return () => unsub();
     },
+    // Keeps the token's id, so grapples and other links to it survive the trip
     async moveToMap(campaignId, fromMapId, toMapId, token, spawn) {
-      await this.remove(campaignId, fromMapId, token.id);
+      const { db, fx } = await initFirebase();
       const { id, createdAt, ...rest } = token;
-      return this.add(campaignId, toMapId, { ...rest, x: spawn?.x ?? 2, y: spawn?.y ?? 2 });
+      await fx.setDoc(fx.doc(db, "campaigns", campaignId, "maps", toMapId, "tokens", id), { ...rest, x: spawn?.x ?? 2, y: spawn?.y ?? 2, createdAt: fx.serverTimestamp() });
+      await fx.deleteDoc(fx.doc(db, "campaigns", campaignId, "maps", fromMapId, "tokens", id));
+      return id;
     }
   },
 
@@ -1331,6 +1344,14 @@ const firestoreDb = {
       initFirebase().then(({ db, fx }) => {
         const q = fx.query(fx.collection(db, "homebrew"), fx.where("ownerUid", "==", uidVal));
         unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed("homebrew", () => cb([])));
+      });
+      return () => unsub();
+    },
+    subscribePublic(cb) {
+      let unsub = () => {};
+      initFirebase().then(({ db, fx }) => {
+        const q = fx.query(fx.collection(db, "homebrew"), fx.where("visibility", "==", "public"), fx.limit(1000));
+        unsub = fx.onSnapshot(q, (snap) => cb(snap.docs.map(d => ({ id: d.id, ...d.data() }))), listenFailed("public homebrew", () => cb([])));
       });
       return () => unsub();
     },

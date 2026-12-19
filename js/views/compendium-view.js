@@ -6,6 +6,8 @@ import { db } from "../db.js";
 import { getCurrentUser } from "../auth.js";
 import { loadHomebrewDocs, mergeHomebrew } from "../homebrew.js";
 import { itemInfoHtml } from "../item-info.js";
+import { openHomebrewEditor } from "../homebrew-editor.js";
+import { docFromOfficial } from "./homebrew-view.js";
 
 const RARITIES = ["Common", "Uncommon", "Rare", "Very Rare", "Legendary", "Artifact"];
 const TABS = [["magic", "Magic Items"], ["weapons", "Weapons"], ["armor", "Armor"], ["gear", "Adventuring Gear"], ["tools", "Tools"], ["ammo", "Ammunition"], ["rules", "Weapon Properties"]];
@@ -14,8 +16,9 @@ const PAGE = 60;
 export async function renderCompendium(container) {
   // Plus homebrew magic items: your library and what's shared in your campaigns
   const user = getCurrentUser();
-  let campaignIds = [];
-  try { campaignIds = (await db.campaigns.listMine(user.uid)).map(c => c.id); } catch { /* offline */ }
+  let campaigns = [];
+  try { campaigns = await db.campaigns.listMine(user.uid); } catch { /* offline */ }
+  const campaignIds = campaigns.map(c => c.id);
   const ruleset = mergeHomebrew(await loadRuleset(), await loadHomebrewDocs({ uid: user.uid, campaignIds }));
   const eq = ruleset.equipment || {};
   const main = h("div", { class: "main compendium" });
@@ -77,11 +80,21 @@ export async function renderCompendium(container) {
       const row = h("div", { class: "compendium-row" });
       const btn = h("button", { class: "compendium-toggle", type: "button", "aria-expanded": String(open.has(r.id)) },
         `<span class="arrow">${open.has(r.id) ? "▾" : "▸"}</span> <b>${escapeHtml(r.name)}</b>${r.homebrew ? ` <span class="badge hb-badge">Homebrew</span>` : ""}${r.rarity ? ` <span class="badge rarity-${r.rarity.toLowerCase().split(" (")[0].replace(/\s+/g, "-")}">${escapeHtml(r.rarity)}</span>` : ""} <span class="meta">${escapeHtml(r.meta || "")}</span>`);
-      const body = h("div", { class: "compendium-body" }, r.text ? `<p>${escapeHtml(r.text)}</p>` : open.has(r.id) ? itemInfoHtml(ruleset, r.found) : "");
+      const body = h("div", { class: "compendium-body" });
+      // Official magic items can be copied into your homebrew to change
+      const fill = () => {
+        body.innerHTML = r.text ? `<p>${escapeHtml(r.text)}</p>` : itemInfoHtml(ruleset, r.found);
+        if (r.found?.kind === "magic" && !r.homebrew) {
+          const cp = h("button", { type: "button", class: "btn sm ghost hb-copy-official" }, "Copy to my homebrew");
+          cp.addEventListener("click", () => openHomebrewEditor({ user, doc: docFromOfficial("item", r.found.entry), ruleset, campaigns }));
+          body.appendChild(cp);
+        }
+      };
+      if (open.has(r.id)) fill();
       body.hidden = !open.has(r.id);
       btn.addEventListener("click", () => {
         open.has(r.id) ? open.delete(r.id) : open.add(r.id);
-        if (!r.text && !body.innerHTML) body.innerHTML = itemInfoHtml(ruleset, r.found);
+        if (!body.innerHTML) fill();
         body.hidden = !open.has(r.id);
         btn.setAttribute("aria-expanded", String(open.has(r.id)));
         btn.querySelector(".arrow").textContent = open.has(r.id) ? "▾" : "▸";
